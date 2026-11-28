@@ -1,5 +1,10 @@
 import { Router } from 'express';
-import { settingsUpdateSchema, type SettingsUpdateInput } from '@posshope/shared';
+import {
+  settingsUpdateSchema,
+  type DesktopReleaseDto,
+  type SettingsUpdateInput,
+} from '@posshope/shared';
+import { env } from '../../env.js';
 import { asyncHandler } from '../../lib/asyncHandler.js';
 import { recordAudit } from '../../lib/audit.js';
 import { toSettingsDto } from '../../lib/mappers.js';
@@ -17,6 +22,25 @@ settingsRouter.get(
   asyncHandler(async (_req, res) => {
     const settings = await getSettings();
     res.status(200).json(toSettingsDto(settings));
+  }),
+);
+
+/**
+ * Windows POS installer link (DESKTOP_DOWNLOAD_URL / DESKTOP_VERSION /
+ * DESKTOP_SHA256). Administrators only: it is no longer published on the
+ * customer website.
+ */
+settingsRouter.get(
+  '/desktop-release',
+  authorize('settings:manage'),
+  asyncHandler(async (_req, res) => {
+    const release: DesktopReleaseDto = {
+      available: Boolean(env.DESKTOP_DOWNLOAD_URL),
+      url: env.DESKTOP_DOWNLOAD_URL ?? null,
+      version: env.DESKTOP_VERSION ?? null,
+      sha256: env.DESKTOP_SHA256?.toLowerCase() ?? null,
+    };
+    res.status(200).setHeader('cache-control', 'private, no-store').json(release);
   }),
 );
 
@@ -40,6 +64,10 @@ settingsRouter.patch(
           ...(input.addressAr !== undefined ? { addressAr: input.addressAr ?? null } : {}),
           ...(input.phone !== undefined ? { phone: input.phone ?? null } : {}),
           ...(input.email !== undefined ? { email: input.email ?? null } : {}),
+          ...(input.website !== undefined ? { website: input.website || null } : {}),
+          ...(input.receiptAddress !== undefined
+            ? { receiptAddress: input.receiptAddress || null }
+            : {}),
           ...(input.taxRate !== undefined ? { taxRate: input.taxRate.toFixed(2) } : {}),
           ...(input.deliveryFee !== undefined ? { deliveryFee: input.deliveryFee } : {}),
           ...(input.maxCashierDiscountPct !== undefined

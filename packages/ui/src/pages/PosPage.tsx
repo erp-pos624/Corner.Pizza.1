@@ -16,6 +16,8 @@ import type { PageKey } from '../components/layout/AppShell';
 import { usePosCart } from '../hooks/usePosCart';
 import { useStationPrinting } from '../hooks/useStationPrinting';
 import { api } from '../lib/api';
+import { canPrintSilently } from '../lib/print-service';
+import { printElement } from '../lib/print-dialog';
 import type { CartLine } from '../lib/pos';
 import { takeTableIntent } from '../lib/table-intent';
 import { useAuthStore } from '../store/auth';
@@ -40,11 +42,14 @@ export function PosPage({ onNavigate }: { onNavigate: (page: PageKey) => void })
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [successOpen, setSuccessOpen] = useState(false);
   const [kotOrder, setKotOrder] = useState<OrderDto | null>(null);
+  const kotPrintRef = useRef<HTMLDivElement>(null);
 
   const catalog = useQuery({
     queryKey: ['pos', 'catalog'],
     queryFn: () => api.menu.catalog(),
     staleTime: 30_000,
+    // Sold-out flags and prices refresh in the background, not after each sale.
+    refetchInterval: 120_000,
   });
   const settingsQuery = useQuery({
     queryKey: ['settings'],
@@ -126,16 +131,22 @@ export function PosPage({ onNavigate }: { onNavigate: (page: PageKey) => void })
   const station = useStationPrinting({ settings, categoryOf });
 
   /**
-   * Station printers configured in the dashboard print silently; when none
-   * takes the kitchen ticket, fall back to the original print-dialog ticket.
+   * Station printers configured in the dashboard print silently and in
+   * parallel. The desktop app never opens the print dialog for an order: a
+   * missed kitchen ticket is reported instead. Only the browser, which cannot
+   * print silently, falls back to the dialog ticket.
    */
   const routeKitchenPrint = (order: OrderDto, addedItems: OrderDto['items'] | null): void => {
+    const dialogTicket = (): void => {
+      if (canPrintSilently()) toast.error(t('printing.noKitchenRoute'));
+      else setKotOrder(addedItems ? { ...order, items: addedItems } : order);
+    };
     void station
       .printNewOrder(order, addedItems)
-      .then(({ kitchenRouted }) => {
-        if (!kitchenRouted) setKotOrder(addedItems ? { ...order, items: addedItems } : order);
+      .then(({ kitchenRouted, kitchenWanted }) => {
+        if (!kitchenRouted && (kitchenWanted || !canPrintSilently())) dialogTicket();
       })
-      .catch(() => setKotOrder(addedItems ? { ...order, items: addedItems } : order));
+      .catch(dialogTicket);
   };
 
   const handleOrderCreated = (order: OrderDto, addedItems: OrderDto['items'] | null): void => {
@@ -189,8 +200,7 @@ export function PosPage({ onNavigate }: { onNavigate: (page: PageKey) => void })
   useEffect(() => {
     if (!kotOrder) return;
     const timer = window.setTimeout(() => {
-      void api
-        .print()
+      void printElement(kotPrintRef.current, { paperWidthMm: Number(resolveThermalPaper()) })
         .then((result) => {
           if (!result.ok && !result.cancelled) {
             toast.error(result.error, t('pos.errors.printFailed'));
@@ -363,7 +373,7 @@ export function PosPage({ onNavigate }: { onNavigate: (page: PageKey) => void })
 
       {kotOrder ? (
         <div aria-hidden="true" className="print-source">
-          <div className="print-area">
+          <div ref={kotPrintRef} className="print-area">
             <KitchenTicket
               paper={resolveThermalPaper()}
               order={{

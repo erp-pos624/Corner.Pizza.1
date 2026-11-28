@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import {
   DEFAULT_BRANCH_ID,
@@ -9,9 +9,11 @@ import {
   sumCurrency,
   toMinorUnits,
   type IngredientUnit,
+  type OfflineOrderInput,
   type OrderAddItemsInput,
   type OrderChannel,
   type OrderCreateInput,
+  type OrderNumberLeaseDto,
   type OrderQuery,
   type OrderRefundInput,
   type OrderSettleInput,
@@ -20,6 +22,7 @@ import {
   type PublicQuoteDto,
   type PublicQuoteInput,
   type Role,
+  type OrderSyncConflict,
   type TaxLineInput,
 } from '@posshope/shared';
 import { prisma } from '../../prisma.js';
@@ -96,22 +99,168 @@ interface PaymentPlan {
   primaryMethod: PaymentMethod;
 }
 
-async function generateIdentifiers(client: PrismaLike = prisma): Promise<{
-  orderNumber: string;
-  invoiceNumber: string;
+/** The shift that was open on this till at `at` (offline orders join the shift they were rung up in). */
+async function findShiftOpenAt(
+  branchId: string,
+  terminalId: string,
+  at: Date,
+): Promise<{ id: string } | null> {
+  return prisma.shift.findFirst({
+    where: {
+      branchId,
+      terminalId,
+      openedAt: { lte: at },
+      OR: [{ closedAt: null }, { closedAt: { gte: at } }],
+    },
+    orderBy: { openedAt: 'desc' },
+    select: { id: true },
+  });
+}
+
+const OFFLINE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const OFFLINE_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * Who rang an offline order up, which shift it belongs to and which date it
+ * gets, with a conflict for anything that could not be honoured as captured.
+ */
+async function resolveOfflineContext(params: {
+  offline: OfflineOrderInput;
+  capturedAt: Date;
+  actor: Actor;
+  branchId: string;
+  terminalId: string;
+  shiftAtCapture: { id: string } | null;
+}): Promise<{
+  cashierId: string;
+  shift: { id: string } | null;
+  createdAt: Date | undefined;
+  conflicts: OrderSyncConflict[];
 }> {
-  const dayKey = todayInBusinessTimezone().replace(/-/gu, '');
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    const suffix = randomBytes(3).toString('hex').toUpperCase();
-    const orderNumber = `ORD-${dayKey}-${suffix}`;
-    const invoiceNumber = `INV-${dayKey}-${suffix}`;
-    const [existingOrder, existingInvoice] = await Promise.all([
-      client.order.findUnique({ where: { orderNumber }, select: { id: true } }),
-      client.invoice.findUnique({ where: { invoiceNumber }, select: { id: true } }),
-    ]);
-    if (!existingOrder && !existingInvoice) return { orderNumber, invoiceNumber };
+  const { offline, capturedAt, actor, branchId, terminalId, shiftAtCapture } = params;
+  const conflicts: OrderSyncConflict[] = [];
+
+  let cashierId = actor.id;
+  if (offline.capturedById !== actor.id) {
+    const capturer = await prisma.user.findUnique({
+      where: { id: offline.capturedById },
+      select: { id: true, isActive: true, branchId: true, fullName: true },
+    });
+    if (capturer && capturer.isActive && (capturer.branchId === null || capturer.branchId === branchId)) {
+      cashierId = capturer.id;
+      conflicts.push({
+        type: 'CASHIER',
+        review: false,
+        message: `Rung up by ${capturer.fullName}, synced under another login`,
+        details: { capturedById: capturer.id, syncedById: actor.id },
+      });
+    } else {
+      conflicts.push({
+        type: 'CASHIER',
+        review: true,
+        message: 'The cashier who rang this up could not be confirmed; saved under the syncing login',
+        details: { capturedById: offline.capturedById, syncedById: actor.id },
+      });
+    }
   }
-  throw new ConflictError('Could not allocate an order number, please retry');
+
+  const now = Date.now();
+  let createdAt: Date | undefined = capturedAt;
+  if (capturedAt.getTime() > now + OFFLINE_CLOCK_SKEW_MS || capturedAt.getTime() < now - OFFLINE_MAX_AGE_MS) {
+    createdAt = undefined;
+    conflicts.push({
+      type: 'TIME',
+      review: true,
+      message: `The till's clock gave ${capturedAt.toISOString()}; saved with the sync time instead`,
+      details: { capturedAt: capturedAt.toISOString() },
+    });
+  }
+
+  let shift = shiftAtCapture;
+  if (!shift) {
+    shift = await findOpenShift(branchId, terminalId);
+    conflicts.push({
+      type: 'SHIFT',
+      review: true,
+      message: shift
+        ? 'No shift was open on this till when it was rung up; added to the current shift'
+        : 'No shift was open on this till when it was rung up',
+    });
+  }
+
+  return { cashierId, shift, createdAt, conflicts };
+}
+
+/**
+ * Hands a till a block of short numbers it can print while offline. The
+ * block comes off the same counter as online orders, so numbers never repeat.
+ */
+export async function leaseShortNumbers(
+  actor: Actor,
+  context: Partial<OrderContext> | undefined,
+  count: number,
+): Promise<OrderNumberLeaseDto> {
+  const terminalId = resolveTerminal(actor, context);
+  const rows = await prisma.$queryRaw<Array<{ value: number }>>`
+    INSERT INTO "order_counters" ("id", "value") VALUES ('order', ${10000 + count})
+    ON CONFLICT ("id") DO UPDATE SET "value" = "order_counters"."value" + ${count}
+    RETURNING "value"`;
+  const end = rows[0]?.value;
+  if (typeof end !== 'number') throw new ConflictError('Could not lease order numbers, please retry');
+  const start = end - count + 1;
+  await prisma.orderNumberLease.create({
+    data: { terminalId, startNumber: start, endNumber: end, userId: actor.id },
+  });
+  return { start, end };
+}
+
+/** A manager has looked at an order synced from an offline till. */
+export async function markOrderReviewed(orderId: string, actor: Actor): Promise<ReturnType<typeof toOrderDto>> {
+  const order = await prisma.$transaction(async (tx) => {
+    const updated = await tx.order.update({
+      where: { id: orderId },
+      data: { needsReview: false },
+      include: orderInclude,
+    });
+    await recordAudit(
+      {
+        action: 'order.offline_reviewed',
+        entityType: 'Order',
+        entityId: orderId,
+        after: { needsReview: false },
+        userId: actor.id,
+        terminalId: actor.terminalId ?? null,
+      },
+      tx,
+    );
+    return updated;
+  });
+  return toOrderDto(order);
+}
+
+/** ORD-/INV- numbers for today; uniqueness is enforced by the database. */
+function candidateIdentifiers(): { orderNumber: string; invoiceNumber: string } {
+  const dayKey = todayInBusinessTimezone().replace(/-/gu, '');
+  const suffix = randomBytes(3).toString('hex').toUpperCase();
+  return { orderNumber: `ORD-${dayKey}-${suffix}`, invoiceNumber: `INV-${dayKey}-${suffix}` };
+}
+
+/**
+ * Next short customer-facing order number from the running counter.
+ *
+ * Runs as its own statement, outside the order transaction, so concurrent
+ * checkouts never queue behind one counter row lock. A failed checkout leaves
+ * a gap in the sequence, which is acceptable for a display number.
+ */
+async function nextShortNumber(client: PrismaLike = prisma): Promise<number> {
+  const rows = await client.$queryRaw<Array<{ value: number }>>`
+    INSERT INTO "order_counters" ("id", "value") VALUES ('order', 10001)
+    ON CONFLICT ("id") DO UPDATE SET "value" = "order_counters"."value" + 1
+    RETURNING "value"`;
+  const value = rows[0]?.value;
+  if (typeof value !== 'number')
+    throw new ConflictError('Could not allocate an order number, please retry');
+  return value;
 }
 
 async function generateRefundIdentifiers(
@@ -146,13 +295,15 @@ function resolveTerminal(actor: Actor, context?: Partial<OrderContext>): string 
 async function findIdempotentOrder(
   idempotencyKey: string,
   actor: Actor,
+  /** Offline sync: the cashier who rang the order up may differ from the one signed in. */
+  capturedById?: string,
 ): Promise<ReturnType<typeof toOrderDto> | null> {
   const existing = await prisma.order.findUnique({
     where: { idempotencyKey },
     include: orderInclude,
   });
   if (!existing) return null;
-  if (existing.cashierId !== actor.id) {
+  if (existing.cashierId !== actor.id && existing.cashierId !== capturedById) {
     throw new ConflictError('This idempotency key has already been used');
   }
   return toOrderDto(existing);
@@ -432,6 +583,21 @@ function prepareLines(
 
 function lineCreateData(line: PreparedLine) {
   return {
+    ...lineRowData(line),
+    toppings: {
+      create: line.toppings.map((topping) => ({
+        toppingId: topping.id,
+        name: topping.name,
+        nameAr: topping.nameAr,
+        price: topping.price,
+      })),
+    },
+  };
+}
+
+/** Order line columns without its toppings (for bulk inserts). */
+function lineRowData(line: PreparedLine) {
+  return {
     menuItemId: line.menuItemId,
     menuItemName: line.menuItemName,
     menuItemNameAr: line.menuItemNameAr,
@@ -446,14 +612,6 @@ function lineCreateData(line: PreparedLine) {
     taxInclusive: line.taxInclusive,
     unitCost: line.unitCost,
     specialInstructions: line.specialInstructions,
-    toppings: {
-      create: line.toppings.map((topping) => ({
-        toppingId: topping.id,
-        name: topping.name,
-        nameAr: topping.nameAr,
-        price: topping.price,
-      })),
-    },
   };
 }
 
@@ -533,9 +691,9 @@ async function consumeStock(
   orderId: string,
   userId: string,
   options?: { allowNegative?: boolean },
-): Promise<void> {
+): Promise<StockShortage[]> {
   const ingredientIds = [...requisitions.keys()].sort();
-  if (ingredientIds.length === 0) return;
+  if (ingredientIds.length === 0) return [];
   const allowNegative = options?.allowNegative === true;
 
   const [levels, ingredients] = await Promise.all([
@@ -572,37 +730,55 @@ async function consumeStock(
     throw new InsufficientStockError(stockShortageMessage(shortages), { shortages });
   }
 
-  for (const ingredientId of ingredientIds) {
+  const deductions = ingredientIds.flatMap((ingredientId) => {
     const requiredUnits = toStockUnits(requisitions.get(ingredientId)!.quantity);
-    if (requiredUnits <= 0) continue;
-    const required = formatStockUnits(requiredUnits);
-    if (allowNegative) {
+    return requiredUnits > 0 ? [{ ingredientId, required: formatStockUnits(requiredUnits) }] : [];
+  });
+  if (allowNegative) {
+    for (const { ingredientId, required } of deductions) {
       await tx.ingredientStock.upsert({
         where: { ingredientId_branchId: { ingredientId, branchId } },
-        create: {
-          ingredientId,
-          branchId,
-          currentStock: formatStockUnits(-requiredUnits),
-        },
+        create: { ingredientId, branchId, currentStock: `-${required}` },
         update: { currentStock: { decrement: required } },
       });
-      continue;
     }
-    const claimed = await tx.ingredientStock.updateMany({
-      where: { ingredientId, branchId, currentStock: { gte: required } },
-      data: { currentStock: { decrement: required } },
-    });
-    if (claimed.count === 0) {
+  } else if (deductions.length > 0) {
+    // One statement for every ingredient. Rows are locked in ingredient order
+    // (the order the per-ingredient loop used), so two tills selling the same
+    // ingredients queue instead of deadlocking; each row is only decremented
+    // while it still holds enough, so concurrent sales can never oversell.
+    const values = Prisma.join(
+      deductions.map(({ ingredientId, required }) => Prisma.sql`(${ingredientId}, ${required}::numeric)`),
+    );
+    const updated = await tx.$queryRaw<Array<{ ingredientId: string }>>`
+      WITH req ("ingredientId", "qty") AS (VALUES ${values}),
+      locked AS MATERIALIZED (
+        SELECT s."id" FROM "ingredient_stocks" s
+        JOIN req ON req."ingredientId" = s."ingredientId"
+        WHERE s."branchId" = ${branchId}
+        ORDER BY s."ingredientId"
+        FOR UPDATE OF s
+      )
+      UPDATE "ingredient_stocks" s
+      SET "currentStock" = s."currentStock" - req."qty", "updatedAt" = NOW()
+      FROM req, locked
+      WHERE s."id" = locked."id"
+        AND s."ingredientId" = req."ingredientId"
+        AND s."currentStock" >= req."qty"
+      RETURNING s."ingredientId"`;
+    if (updated.length < deductions.length) {
+      const done = new Set(updated.map((row) => row.ingredientId));
+      const missing = deductions.find((entry) => !done.has(entry.ingredientId))!;
       const current = await tx.ingredientStock.findUnique({
-        where: { ingredientId_branchId: { ingredientId, branchId } },
+        where: { ingredientId_branchId: { ingredientId: missing.ingredientId, branchId } },
         select: { currentStock: true },
       });
-      const ingredient = ingredientById.get(ingredientId);
+      const ingredient = ingredientById.get(missing.ingredientId);
       const shortage: StockShortage = {
-        ingredientId,
+        ingredientId: missing.ingredientId,
         ingredientName: ingredient?.name ?? 'Unknown ingredient',
         unit: ingredient?.unit ?? 'PIECE',
-        required,
+        required: missing.required,
         available: formatStockUnits(current ? toStockUnits(Number(current.currentStock)) : 0),
       };
       throw new InsufficientStockError(stockShortageMessage([shortage]), {
@@ -635,6 +811,7 @@ async function consumeStock(
     tx,
     ingredientIds.map((ingredientId) => ({ ingredientId, branchId })),
   );
+  return shortages;
 }
 
 async function restoreOrderStock(
@@ -822,41 +999,59 @@ export async function createOrder(
   actor: Actor,
   context?: Partial<OrderContext>,
 ): Promise<ReturnType<typeof toOrderDto>> {
-  if (input.idempotencyKey) {
-    const replay = await findIdempotentOrder(input.idempotencyKey, actor);
-    if (replay) return replay;
-  }
-
   const branchId = resolveBranch(actor, context);
   const terminalId = resolveTerminal(actor, context);
-  const branch = await prisma.branch.findUnique({
-    where: { id: branchId },
-    select: { id: true, isActive: true },
-  });
+  const onlineCard = context?.onlineCard === true;
+  const deferredPayment = input.payLater || input.isCod || onlineCard;
+  if (input.tableId && input.type !== 'DINE_IN') {
+    throw new ValidationError('Tables can only be assigned to dine-in orders');
+  }
+  // A till syncing an order it rang up while offline (see offlineOrderSchema).
+  const offline = input.offline ?? null;
+  const capturedAt = offline ? new Date(offline.capturedAt) : null;
+
+  // Independent reads run together (one round-trip each on a pooled
+  // connection, concurrently when the pool allows more than one).
+  const [replay, branch, settings, menuContext, table, customer, discount, openShift] =
+    await Promise.all([
+      input.idempotencyKey
+        ? findIdempotentOrder(input.idempotencyKey, actor, offline?.capturedById)
+        : null,
+      prisma.branch.findUnique({ where: { id: branchId }, select: { id: true, isActive: true } }),
+      getSettings(),
+      loadMenuContext(
+        input.items.map((item) => item.menuItemId),
+        input.items.flatMap((item) => item.toppingIds),
+      ),
+      input.tableId
+        ? prisma.diningTable.findUnique({
+            where: { id: input.tableId },
+            select: { id: true, name: true, status: true, branchId: true, isActive: true },
+          })
+        : null,
+      input.customerId
+        ? prisma.customer.findUnique({
+            where: { id: input.customerId },
+            select: { id: true, name: true, phone: true, address: true },
+          })
+        : null,
+      input.discountId
+        ? prisma.discount.findUnique({
+            where: { id: input.discountId },
+            select: { id: true, name: true, nameAr: true, type: true, value: true, isActive: true },
+          })
+        : null,
+      deferredPayment
+        ? null
+        : capturedAt
+          ? findShiftOpenAt(branchId, terminalId, capturedAt)
+          : findOpenShift(branchId, terminalId),
+    ]);
+  if (replay) return replay;
+
   if (!branch || !branch.isActive) throw new ValidationError('Select an active branch');
-
-  const settings = await getSettings();
-  const { menuById, toppingById } = await loadMenuContext(
-    input.items.map((item) => item.menuItemId),
-    input.items.flatMap((item) => item.toppingIds),
-  );
-  const prepared = prepareLines(input.items, menuById, toppingById);
-
-  let table: {
-    id: string;
-    name: string;
-    status: string;
-    branchId: string;
-    isActive: boolean;
-  } | null = null;
+  const prepared = prepareLines(input.items, menuContext.menuById, menuContext.toppingById);
   if (input.tableId) {
-    if (input.type !== 'DINE_IN') {
-      throw new ValidationError('Tables can only be assigned to dine-in orders');
-    }
-    table = await prisma.diningTable.findUnique({
-      where: { id: input.tableId },
-      select: { id: true, name: true, status: true, branchId: true, isActive: true },
-    });
     if (!table || !table.isActive || table.branchId !== branchId) {
       throw new ValidationError('Select a valid table for this branch');
     }
@@ -864,32 +1059,28 @@ export async function createOrder(
       throw new ConflictError(`${table.name} is not available right now`);
     }
   }
-
-  let customer: { id: string; name: string; phone: string | null; address: string | null } | null =
-    null;
-  if (input.customerId) {
-    customer = await prisma.customer.findUnique({
-      where: { id: input.customerId },
-      select: { id: true, name: true, phone: true, address: true },
-    });
-    if (!customer) throw new ValidationError('Select a valid customer');
+  if (input.customerId && !customer) throw new ValidationError('Select a valid customer');
+  if (input.discountId && (!discount || !discount.isActive)) {
+    throw new ValidationError('That discount is no longer available');
   }
 
-  let discount = null as null | {
-    id: string;
-    name: string;
-    nameAr: string | null;
-    type: 'PERCENT' | 'FIXED';
-    value: Prisma.Decimal;
-    isActive: boolean;
-  };
-  if (input.discountId) {
-    discount = await prisma.discount.findUnique({
-      where: { id: input.discountId },
-      select: { id: true, name: true, nameAr: true, type: true, value: true, isActive: true },
+  const conflicts: OrderSyncConflict[] = [];
+  let cashierId = actor.id;
+  let orderShift = openShift;
+  let createdAt: Date | undefined;
+  if (offline && capturedAt) {
+    const offlineContext = await resolveOfflineContext({
+      offline,
+      capturedAt,
+      actor,
+      branchId,
+      terminalId,
+      shiftAtCapture: openShift,
     });
-    if (!discount || !discount.isActive)
-      throw new ValidationError('That discount is no longer available');
+    cashierId = offlineContext.cashierId;
+    orderShift = offlineContext.shift;
+    createdAt = offlineContext.createdAt;
+    conflicts.push(...offlineContext.conflicts);
   }
 
   const requisitions = buildStockRequisitions(prepared);
@@ -947,63 +1138,70 @@ export async function createOrder(
     taxRate: Number(settings.taxRate),
     deliveryFeeMinor: deliveryMinor,
   });
-  const taxMinor = totals.taxMinor;
-  const totalMinor = totals.totalMinor;
+  // Offline orders keep the amounts the customer paid and saw on the receipt.
+  const amounts = offline
+    ? {
+        subtotal: offline.subtotal,
+        discount: offline.discount,
+        tax: offline.tax,
+        taxIncluded: offline.taxIncluded,
+        total: offline.total,
+      }
+    : {
+        subtotal: fromMinorUnits(subtotalMinor),
+        discount: fromMinorUnits(discountMinor),
+        tax: fromMinorUnits(totals.taxMinor),
+        taxIncluded: fromMinorUnits(totals.includedTaxMinor),
+        total: fromMinorUnits(totals.totalMinor),
+      };
+  if (offline && moneyMinor(offline.total) !== totals.totalMinor) {
+    conflicts.push({
+      type: 'PRICE',
+      review: true,
+      message: `Charged ${offline.total} offline; current prices give ${fromMinorUnits(totals.totalMinor)}`,
+      details: { charged: offline.total, server: fromMinorUnits(totals.totalMinor) },
+    });
+  }
+  const totalMinor = moneyMinor(amounts.total);
 
-  const onlineCard = context?.onlineCard === true;
-  const deferredPayment = input.payLater || input.isCod || onlineCard;
   const deductNow = !deferredPayment;
   const plan = deferredPayment ? null : paymentPlan(input.payments, totalMinor);
-  const openShift = deferredPayment ? null : await findOpenShift(branchId, terminalId);
-  const { orderNumber, invoiceNumber } = await generateIdentifiers();
+  let shortNumber: number;
+  if (offline) {
+    const leased = await prisma.orderNumberLease.findFirst({
+      where: {
+        terminalId,
+        startNumber: { lte: offline.shortNumber },
+        endNumber: { gte: offline.shortNumber },
+      },
+      select: { id: true },
+    });
+    if (leased) {
+      shortNumber = offline.shortNumber;
+    } else {
+      shortNumber = await nextShortNumber();
+      conflicts.push({
+        type: 'NUMBER',
+        review: true,
+        message: `Receipt showed #${offline.shortNumber}, which was not leased to this till; saved as #${shortNumber}`,
+        details: { printed: offline.shortNumber, saved: shortNumber },
+      });
+    }
+  } else {
+    shortNumber = await nextShortNumber();
+  }
 
-  const createData: Prisma.OrderCreateInput = {
-    orderNumber,
-    idempotencyKey: input.idempotencyKey ?? null,
-    type: input.type,
-    channel: context?.channel ?? input.channel ?? 'POS',
-    status: 'PENDING',
-    branch: { connect: { id: branchId } },
-    ...(table ? { table: { connect: { id: table.id } } } : {}),
-    ...(customer ? { customer: { connect: { id: customer.id } } } : {}),
-    customerName: customer?.name ?? input.customerName ?? null,
-    customerPhone: customer?.phone ?? input.customerPhone ?? null,
-    customerAddress: input.customerAddress ?? customer?.address ?? null,
-    customerLat: input.customerLat ?? null,
-    customerLng: input.customerLng ?? null,
-    ...(deliveryZoneId ? { deliveryZone: { connect: { id: deliveryZoneId } } } : {}),
-    tableNumber: table?.name ?? input.tableNumber ?? null,
-    cashier: { connect: { id: actor.id } },
-    ...(openShift ? { shift: { connect: { id: openShift.id } } } : {}),
-    subtotal: fromMinorUnits(subtotalMinor),
-    discount: fromMinorUnits(discountMinor),
-    discountLabel: discount?.name ?? null,
-    discountLabelAr: discount?.nameAr ?? null,
-    ...(discount ? { discountRel: { connect: { id: discount.id } } } : {}),
-    tax: fromMinorUnits(taxMinor),
-    taxIncluded: fromMinorUnits(totals.includedTaxMinor),
-    deliveryFee: fromMinorUnits(deliveryMinor),
-    total: fromMinorUnits(totalMinor),
-    amountPaid: fromMinorUnits(plan?.amountPaidMinor ?? 0),
-    changeDue: fromMinorUnits(plan?.changeMinor ?? 0),
-    paymentMethod: plan?.primaryMethod ?? (onlineCard ? 'CARD' : 'CASH'),
-    paymentStatus: onlineCard ? 'PENDING_PAYMENT' : deferredPayment ? 'UNPAID' : 'PAID',
-    isCod: input.isCod,
-    ...(input.type === 'DELIVERY' ? { deliveryStatus: 'PENDING' as const } : {}),
-    notes: input.notes ?? null,
-    externalRef: input.externalRef ?? null,
-    inventoryDeducted: deductNow,
-    ...(deductNow
-      ? {}
-      : { stockPlan: planFromRequisitions(requisitions) as unknown as Prisma.InputJsonValue }),
-    items: {
-      create: prepared.map((line) => lineCreateData(line)),
-    },
-  };
+  // Ids are made here so lines and toppings go in as two bulk inserts instead
+  // of one insert per row. Each line gets its own timestamp to keep order.
+  const baseTime = Date.now();
+  const lineRows = prepared.map((line, index) => ({
+    id: randomUUID(),
+    createdAt: new Date(baseTime + index),
+    line,
+  }));
 
-  let order!: Parameters<typeof toOrderDto>[0];
-  try {
-    order = await prisma.$transaction(async (tx) => {
+  const writeOrder = (orderNumber: string, invoiceNumber: string) =>
+    prisma.$transaction(async (tx) => {
       if (table) {
         const claimedTable = await tx.diningTable.updateMany({
           where: { id: table.id, status: 'AVAILABLE' },
@@ -1014,14 +1212,87 @@ export async function createOrder(
         }
       }
 
-      const created = await tx.order.create({ data: createData, include: { items: true } });
+      // Unchecked (scalar-id) input: every id was validated above, so Prisma
+      // does not need extra existence queries for connect().
+      const created = await tx.order.create({
+        data: {
+          orderNumber,
+          shortNumber,
+          idempotencyKey: input.idempotencyKey ?? null,
+          type: input.type,
+          channel: context?.channel ?? input.channel ?? 'POS',
+          status: 'PENDING',
+          branchId,
+          tableId: table?.id ?? null,
+          customerId: customer?.id ?? null,
+          customerName: customer?.name ?? input.customerName ?? null,
+          customerPhone: customer?.phone ?? input.customerPhone ?? null,
+          customerAddress: input.customerAddress ?? customer?.address ?? null,
+          customerLat: input.customerLat ?? null,
+          customerLng: input.customerLng ?? null,
+          deliveryZoneId,
+          tableNumber: table?.name ?? input.tableNumber ?? null,
+          cashierId,
+          shiftId: orderShift?.id ?? null,
+          subtotal: amounts.subtotal,
+          discount: amounts.discount,
+          discountLabel: discount?.name ?? null,
+          discountLabelAr: discount?.nameAr ?? null,
+          discountId: discount?.id ?? null,
+          tax: amounts.tax,
+          taxIncluded: amounts.taxIncluded,
+          deliveryFee: fromMinorUnits(deliveryMinor),
+          total: amounts.total,
+          ...(offline
+            ? {
+                offlineCapturedAt: capturedAt,
+                needsReview: conflicts.some((conflict) => conflict.review),
+                syncConflicts: conflicts as unknown as Prisma.InputJsonValue,
+              }
+            : {}),
+          ...(createdAt ? { createdAt } : {}),
+          amountPaid: fromMinorUnits(plan?.amountPaidMinor ?? 0),
+          changeDue: fromMinorUnits(plan?.changeMinor ?? 0),
+          paymentMethod: plan?.primaryMethod ?? (onlineCard ? 'CARD' : 'CASH'),
+          paymentStatus: onlineCard ? 'PENDING_PAYMENT' : deferredPayment ? 'UNPAID' : 'PAID',
+          isCod: input.isCod,
+          ...(input.type === 'DELIVERY' ? { deliveryStatus: 'PENDING' as const } : {}),
+          notes: input.notes ?? null,
+          externalRef: input.externalRef ?? null,
+          inventoryDeducted: deductNow,
+          ...(deductNow
+            ? {}
+            : { stockPlan: planFromRequisitions(requisitions) as unknown as Prisma.InputJsonValue }),
+        },
+        select: { id: true, orderNumber: true, total: true, type: true, channel: true, paymentStatus: true, createdAt: true },
+      });
+
+      await tx.orderItem.createMany({
+        data: lineRows.map(({ id, createdAt, line }) => ({
+          ...lineRowData(line),
+          id,
+          createdAt,
+          orderId: created.id,
+        })),
+      });
+      const toppingRows = lineRows.flatMap(({ id, line }) =>
+        line.toppings.map((topping) => ({
+          orderItemId: id,
+          toppingId: topping.id,
+          name: topping.name,
+          nameAr: topping.nameAr,
+          price: topping.price,
+        })),
+      );
+      if (toppingRows.length > 0) await tx.orderItemTopping.createMany({ data: toppingRows });
 
       if (plan) {
         await tx.payment.createMany({
           data: plan.rows.map((row) => ({
             orderId: created.id,
             ...row,
-            ...(openShift ? { shiftId: openShift.id } : {}),
+            ...(orderShift ? { shiftId: orderShift.id } : {}),
+            ...(createdAt ? { createdAt } : {}),
           })),
         });
         await tx.invoice.create({
@@ -1030,14 +1301,35 @@ export async function createOrder(
       }
 
       if (deductNow) {
-        await consumeStock(tx, requisitions, branchId, created.id, actor.id, {
-          allowNegative: settings.stockPolicy === 'WARN',
+        // An offline sale already happened: it is never refused for stock,
+        // the shortage is recorded for review instead.
+        const shortages = await consumeStock(tx, requisitions, branchId, created.id, actor.id, {
+          allowNegative: offline !== null || settings.stockPolicy === 'WARN',
         });
+        if (offline && shortages.length > 0) {
+          const all: OrderSyncConflict[] = [
+            ...conflicts,
+            {
+              type: 'STOCK',
+              review: true,
+              message: `Sold offline with too little stock: ${shortages.map((entry) => entry.ingredientName).join(', ')}`,
+              details: { shortages },
+            },
+          ];
+          await tx.order.update({
+            where: { id: created.id },
+            data: { needsReview: true, syncConflicts: all as unknown as Prisma.InputJsonValue },
+          });
+        }
       }
 
       await recordAudit(
         {
-          action: input.payLater ? 'order.tab.opened' : 'order.created',
+          action: offline
+            ? 'order.offline_synced'
+            : input.payLater
+              ? 'order.tab.opened'
+              : 'order.created',
           entityType: 'Order',
           entityId: created.id,
           after: {
@@ -1048,31 +1340,80 @@ export async function createOrder(
             paymentStatus: created.paymentStatus,
             branchId,
             tableNumber: table?.name ?? input.tableNumber ?? null,
+            ...(offline
+              ? { capturedAt: offline.capturedAt, capturedById: cashierId, conflicts }
+              : {}),
           },
           userId: actor.id,
           terminalId,
         },
         tx,
       );
-
-      return tx.order.findUniqueOrThrow({ where: { id: created.id }, include: orderInclude });
+      return created.id;
     });
-  } catch (error) {
-    // A concurrent retry with the same key loses the unique race; return the
-    // winner's order instead of surfacing a duplicate error.
-    if (
-      input.idempotencyKey &&
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === 'P2002'
-    ) {
-      const replay = await findIdempotentOrder(input.idempotencyKey, actor);
-      if (replay) return replay;
+
+  let orderId!: string;
+  for (let attempt = 0; ; attempt += 1) {
+    const { orderNumber, invoiceNumber } = candidateIdentifiers();
+    try {
+      orderId = await writeOrder(orderNumber, invoiceNumber);
+      break;
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const target = String((error.meta as { target?: unknown } | undefined)?.target ?? '');
+        // A concurrent retry with the same key lost the unique race: return
+        // the winner's order instead of surfacing a duplicate error.
+        if (input.idempotencyKey && target.includes('idempotencyKey')) {
+          const winner = await findIdempotentOrder(input.idempotencyKey, actor, offline?.capturedById);
+          if (winner) return winner;
+        }
+        // An offline receipt number that is already taken: keep the order,
+        // give it a fresh number and flag it.
+        if (offline && target.includes('shortNumber') && attempt < 4) {
+          const printed = shortNumber;
+          shortNumber = await nextShortNumber();
+          conflicts.push({
+            type: 'NUMBER',
+            review: true,
+            message: `Receipt #${printed} was already used; saved as #${shortNumber}`,
+            details: { printed, saved: shortNumber },
+          });
+          continue;
+        }
+        // A random ORD-/INV- suffix collided with today's numbers: draw again.
+        if ((target.includes('orderNumber') || target.includes('invoiceNumber')) && attempt < 4) {
+          continue;
+        }
+        if (input.idempotencyKey) {
+          const winner = await findIdempotentOrder(input.idempotencyKey, actor, offline?.capturedById);
+          if (winner) return winner;
+        }
+      }
+      throw error;
     }
-    throw error;
   }
 
-  return toOrderDto(order);
+  // Read the full order after commit, so the stock rows locked by this sale
+  // are released before these reads instead of after them. A brand-new order
+  // has no refunds or credit notes, so those are not queried.
+  const order = await prisma.order.findUniqueOrThrow({
+    where: { id: orderId },
+    include: newOrderInclude,
+  });
+  return toOrderDto({ ...order, refunds: [], creditNotes: [] });
 }
+
+/** `orderInclude` minus refunds and credit notes, which a new order cannot have. */
+const newOrderInclude = {
+  cashier: orderInclude.cashier,
+  branch: orderInclude.branch,
+  table: orderInclude.table,
+  deliveryDriver: orderInclude.deliveryDriver,
+  deliveryZone: orderInclude.deliveryZone,
+  items: orderInclude.items,
+  payments: orderInclude.payments,
+  invoice: orderInclude.invoice,
+} satisfies Prisma.OrderInclude;
 
 async function lockOrderRow(tx: Prisma.TransactionClient, orderId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM "orders" WHERE id = ${orderId} FOR UPDATE`;
@@ -1653,9 +1994,14 @@ export async function listOrders(
   if (query.channel) conditions.push({ channel: query.channel });
   if (query.cashierId && actor.role === 'ADMIN') conditions.push({ cashierId: query.cashierId });
   if (query.tableId) conditions.push({ tableId: query.tableId });
+  if (query.needsReview) conditions.push({ needsReview: true });
   if (query.q) {
+    const shortQuery = /^#?\d{1,9}$/u.test(query.q.trim())
+      ? Number(query.q.trim().replace('#', ''))
+      : null;
     conditions.push({
       OR: [
+        ...(shortQuery !== null ? [{ shortNumber: shortQuery }] : []),
         { orderNumber: { contains: query.q, mode: 'insensitive' } },
         { customerName: { contains: query.q, mode: 'insensitive' } },
         { customerPhone: { contains: query.q, mode: 'insensitive' } },

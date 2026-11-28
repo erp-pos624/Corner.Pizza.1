@@ -158,6 +158,7 @@ export interface SyncSummary {
   sizesRemoved: number;
   retiredItems: number;
   retiredCategories: number;
+  /** Always 0: toppings are managed in the dashboard and never retired by the sync. */
   retiredToppings: number;
   retiredZones: number;
   zoneCreated: boolean;
@@ -445,19 +446,18 @@ async function runSync(
   const unlistedCategories = existingCategories.filter(
     (row) => !syncedCategoryIds.has(row.id) && row.isActive,
   );
-  const activeToppings = await tx.topping.findMany({ where: { isAvailable: true } });
-  if (unlistedItems.length + unlistedCategories.length + activeToppings.length > 0) {
+  // Toppings are managed in the dashboard (the official file lists none), so
+  // the sync no longer switches them off.
+  if (unlistedItems.length + unlistedCategories.length > 0) {
     log(
       `\n${retireUnlisted ? 'Switching off' : 'Not in the official file (left as is; use --retire-unlisted to switch off)'}:`,
     );
     for (const row of unlistedCategories) log(`  - category "${row.name}"`);
     for (const row of unlistedItems) log(`  - item "${row.name}" (${row.sku})`);
-    for (const row of activeToppings) log(`  - topping "${row.name}" ${Number(row.price).toFixed(2)}`);
   }
   if (retireUnlisted) {
     summary.retiredItems = unlistedItems.length;
     summary.retiredCategories = unlistedCategories.length;
-    summary.retiredToppings = activeToppings.length;
     if (apply) {
       await tx.menuItem.updateMany({
         where: { id: { in: unlistedItems.map((row) => row.id) } },
@@ -466,10 +466,6 @@ async function runSync(
       await tx.category.updateMany({
         where: { id: { in: unlistedCategories.map((row) => row.id) } },
         data: { isActive: false },
-      });
-      await tx.topping.updateMany({
-        where: { id: { in: activeToppings.map((row) => row.id) } },
-        data: { isAvailable: false },
       });
     }
   }
@@ -484,6 +480,10 @@ async function runSync(
     phone: store.phone,
     email: store.email,
     address: store.full_address,
+    // Receipts print the short address and the website (taken from the order
+    // email's domain, e.g. eatcornerpizza.com).
+    receiptAddress: store.short_address,
+    website: store.email.split('@')[1] ?? null,
     // No approved Arabic address yet; clear the old one so the English one shows.
     addressAr: null,
   };

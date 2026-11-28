@@ -26,7 +26,7 @@
     "qty": "Qty",
     "unitPrice": "Unit price",
     "amount": "Amount",
-    "toppings": "Toppings: {toppings}",
+    "toppings": "Extra toppings: {toppings}",
     "notes": "Notes",
     "printed": "Printed {date}",
     "thankYou": "Thank you for dining with Corner Pizza.",
@@ -92,6 +92,7 @@
     "channel": "Source",
     "table": "Table",
     "cod": "CASH ON DELIVERY — collect at the door",
-    "zReport": "Z-REPORT (SHIFT CLOSE)"
+    "zReport": "Z-REPORT (SHIFT CLOSE)",
+    "extra": "Extra"
   }
 }

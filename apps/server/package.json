@@ -23,6 +23,7 @@
     "storage:setup": "node scripts/setup-storage.mjs",
     "menu:sync": "tsx --env-file-if-exists=.env scripts/sync-official-menu.ts",
     "data:wipe-test-orders": "tsx --env-file-if-exists=.env scripts/wipe-test-orders.ts",
+    "data:enable-toppings": "tsx --env-file-if-exists=.env scripts/enable-toppings.ts",
     "postinstall": "prisma generate"
   },
   "prisma": {

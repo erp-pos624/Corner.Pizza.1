@@ -269,6 +269,8 @@ export interface OrderItemToppingDto {
 export interface OrderItemDto {
   id: string;
   menuItemId: string;
+  /** Menu category at print time; drives category station printers. */
+  categoryId: string | null;
   name: string;
   nameEn: string;
   nameAr: string | null;
@@ -329,9 +331,30 @@ export interface CreditNoteDto {
   issuedAt: string;
 }
 
+/** One difference found when a till synced an order it took offline. */
+export interface OrderSyncConflict {
+  type: 'PRICE' | 'STOCK' | 'NUMBER' | 'SHIFT' | 'CASHIER' | 'TIME';
+  /** True when a manager should look at it (money, stock or numbering). */
+  review: boolean;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface OrderNumberLeaseDto {
+  start: number;
+  end: number;
+}
+
 export interface OrderDto {
   id: string;
   orderNumber: string;
+  /** Short number printed for customers and the kitchen (e.g. 10001); null on older orders. */
+  shortNumber: number | null;
+  /** When a till rang this order up offline; null for orders placed online. */
+  offlineCapturedAt: string | null;
+  /** Synced from an offline till with a conflict a manager should review. */
+  needsReview: boolean;
+  syncConflicts: OrderSyncConflict[];
   type: OrderType;
   channel: OrderChannel;
   status: OrderStatus;
@@ -400,6 +423,7 @@ export interface KitchenOrderItemDto {
 export interface KitchenOrderDto {
   id: string;
   orderNumber: string;
+  shortNumber: number | null;
   type: OrderType;
   channel: OrderChannel;
   status: OrderStatus;
@@ -430,6 +454,10 @@ export interface SettingsDto {
   addressAr: string | null;
   phone: string | null;
   email: string | null;
+  /** Printed on receipts under the phone number. */
+  website: string | null;
+  /** Short address for receipts; empty means use `address`. */
+  receiptAddress: string | null;
   taxRate: string;
   deliveryFee: string;
   maxCashierDiscountPct: string;

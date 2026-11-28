@@ -28,6 +28,7 @@ import type {
   DeliveryZoneCreateInput,
   DeliveryZoneDto,
   DeliveryZoneUpdateInput,
+  DesktopReleaseDto,
   DiningTableDto,
   DiscountDto,
   DiscountCreateInput,
@@ -296,6 +297,9 @@ export const api = {
       call<OrderDto>({ method: 'PATCH', path: `/orders/${id}/status`, body: { status } }),
     cancel: (id: string, reason: string) =>
       call<OrderDto>({ method: 'POST', path: `/orders/${id}/cancel`, body: { reason } }),
+    /** Clears the "needs review" flag on an order synced from an offline till. */
+    markReviewed: (id: string) =>
+      call<OrderDto>({ method: 'POST', path: `/orders/${id}/reviewed` }),
   },
 
   invoices: {
@@ -649,6 +653,9 @@ export const api = {
     get: () => call<SettingsDto>({ method: 'GET', path: '/settings' }),
     update: (body: SettingsUpdateInput) =>
       call<SettingsDto>({ method: 'PATCH', path: '/settings', body }),
+    /** Windows POS installer link; administrators only. */
+    desktopRelease: () =>
+      call<DesktopReleaseDto>({ method: 'GET', path: '/settings/desktop-release' }),
   },
 
   storefront: {

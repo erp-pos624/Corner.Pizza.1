@@ -26,6 +26,17 @@ function dateLocale(): string {
   return DATE_LOCALES[getActiveLanguage()];
 }
 
+/**
+ * Customer-facing order number: the short running number (e.g. 10001) when
+ * the order has one, otherwise the full ORD-… number of older orders.
+ */
+export function displayOrderNumber(order: {
+  orderNumber: string;
+  shortNumber?: number | null;
+}): string {
+  return order.shortNumber != null ? String(order.shortNumber) : order.orderNumber;
+}
+
 export function formatMoney(value: string | number | null | undefined): string {
   const amount = typeof value === 'string' ? Number(value) : (value ?? 0);
   const safe = Number.isFinite(amount) ? amount : 0;

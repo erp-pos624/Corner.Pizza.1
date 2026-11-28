@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from '../components/ui/select';
 import { DeviceSummaryCard } from '../components/device/DeviceSetupWizard';
+import { DesktopReleaseCard } from '../components/settings/DesktopReleaseCard';
 import { Button } from '../components/ui/button';
 import {
   Card,
@@ -50,6 +51,8 @@ interface SettingsForm {
   addressAr: string;
   phone: string;
   email: string;
+  website: string;
+  receiptAddress: string;
   taxRate: string;
   deliveryFee: string;
   maxCashierDiscountPct: string;
@@ -69,6 +72,8 @@ function toForm(settings: SettingsDto): SettingsForm {
     addressAr: settings.addressAr ?? '',
     phone: settings.phone ?? '',
     email: settings.email ?? '',
+    website: settings.website ?? '',
+    receiptAddress: settings.receiptAddress ?? '',
     taxRate: settings.taxRate,
     deliveryFee: settings.deliveryFee,
     maxCashierDiscountPct: settings.maxCashierDiscountPct,
@@ -132,6 +137,8 @@ export function SettingsPage(): ReactElement {
         addressAr: input.addressAr.trim() || null,
         phone: input.phone.trim() || null,
         email: input.email.trim() || null,
+        website: input.website.trim() || null,
+        receiptAddress: input.receiptAddress.trim() || null,
         taxRate: Number(input.taxRate),
         deliveryFee: input.deliveryFee.trim(),
         maxCashierDiscountPct: Number(input.maxCashierDiscountPct),
@@ -184,6 +191,7 @@ export function SettingsPage(): ReactElement {
     <div className="space-y-4">
       {/* Kept outside the form so its buttons never submit restaurant settings. */}
       <DeviceSummaryCard />
+      <DesktopReleaseCard />
     <form
       className="space-y-4"
       onSubmit={(event) => {
@@ -276,6 +284,29 @@ export function SettingsPage(): ReactElement {
                   placeholder={t('settings.identity.emailPlaceholder')}
                   maxLength={160}
                   dir="ltr"
+                />
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="settings-website">{t('settings.identity.website')}</Label>
+                <Input
+                  id="settings-website"
+                  value={form.website}
+                  onChange={(event) => update({ website: event.target.value })}
+                  placeholder="eatcornerpizza.com"
+                  maxLength={160}
+                  dir="ltr"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="settings-receipt-address">{t('settings.identity.receiptAddress')}</Label>
+                <Input
+                  id="settings-receipt-address"
+                  value={form.receiptAddress}
+                  onChange={(event) => update({ receiptAddress: event.target.value })}
+                  placeholder="EASTERN COURT, REHAB 2"
+                  maxLength={160}
                 />
               </div>
             </div>

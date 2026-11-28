@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
   recordAudit: vi.fn(),
   findOpenShift: vi.fn(),
+  queryRaw: vi.fn(async () => [{ value: 10001 }]),
+  orderFindUniqueOrThrow: vi.fn(),
 }));
 
 vi.mock('../../prisma.js', () => ({
@@ -22,9 +24,10 @@ vi.mock('../../prisma.js', () => ({
     customer: { findUnique: vi.fn() },
     discount: { findUnique: vi.fn() },
     diningTable: { findUnique: vi.fn() },
-    order: { findUnique: mocks.orderFindUnique },
+    order: { findUnique: mocks.orderFindUnique, findUniqueOrThrow: mocks.orderFindUniqueOrThrow },
     invoice: { findUnique: mocks.invoiceFindUnique },
     $transaction: mocks.transaction,
+    $queryRaw: mocks.queryRaw,
   },
 }));
 
@@ -89,23 +92,25 @@ function successfulTx() {
     paymentStatus: 'PAID',
   };
   return {
+    $queryRaw: vi.fn().mockResolvedValue([{ ingredientId: 'ing-1' }]),
     ingredientStock: {
-      findMany: vi.fn().mockResolvedValue([{ ingredientId: 'ing-1', currentStock: '5.000' }]),
+      findMany: vi.fn().mockResolvedValue([
+        { ingredientId: 'ing-1', branchId: 'branch-main', currentStock: '5.000', minStock: '1.000' },
+      ]),
       findUnique: vi.fn().mockResolvedValue({ currentStock: '4.000', minStock: '1.000' }),
-      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     ingredient: {
       findMany: vi.fn().mockResolvedValue([{ id: 'ing-1', name: 'Flour', unit: 'KG' }]),
     },
     stockAlert: {
       updateMany: vi.fn(),
-      findFirst: vi.fn().mockResolvedValue(null),
-      create: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
+      createMany: vi.fn(),
+      update: vi.fn(),
     },
-    order: {
-      create: vi.fn().mockResolvedValue(created),
-      findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'order-1' }),
-    },
+    order: { create: vi.fn().mockResolvedValue(created) },
+    orderItem: { createMany: vi.fn() },
+    orderItemTopping: { createMany: vi.fn() },
     payment: { createMany: vi.fn() },
     invoice: { create: vi.fn() },
     inventoryMovement: { createMany: vi.fn() },
@@ -126,22 +131,26 @@ describe('createOrder', () => {
     mocks.toppingFindMany.mockResolvedValue([]);
     mocks.orderFindUnique.mockResolvedValue(null);
     mocks.invoiceFindUnique.mockResolvedValue(null);
+    mocks.menuItemFindMany.mockResolvedValue([]);
+    mocks.orderFindUniqueOrThrow.mockResolvedValue({ id: 'order-1' });
   });
 
   it('rejects the sale without touching stock when an ingredient is short', async () => {
     mocks.menuItemFindMany.mockResolvedValue([menuItem()] as never);
 
     const tx = {
+      $queryRaw: vi.fn(),
       ingredientStock: {
         findMany: vi
           .fn()
           .mockResolvedValue([{ ingredientId: 'ing-1', currentStock: '0.500' }]),
-        updateMany: vi.fn(),
       },
       ingredient: {
         findMany: vi.fn().mockResolvedValue([{ id: 'ing-1', name: 'Flour', unit: 'KG' }]),
       },
       order: { create: vi.fn().mockResolvedValue({ id: 'order-1', orderNumber: 'ORD-1' }) },
+      orderItem: { createMany: vi.fn() },
+      orderItemTopping: { createMany: vi.fn() },
       payment: { createMany: vi.fn() },
       invoice: { create: vi.fn() },
       inventoryMovement: { createMany: vi.fn() },
@@ -165,7 +174,7 @@ describe('createOrder', () => {
         ],
       },
     });
-    expect(tx.ingredientStock.updateMany).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
     expect(tx.inventoryMovement.createMany).not.toHaveBeenCalled();
   });
 
@@ -176,7 +185,8 @@ describe('createOrder', () => {
 
     expect(result).toEqual({ id: 'order-existing' });
     expect(mocks.transaction).not.toHaveBeenCalled();
-    expect(mocks.menuItemFindMany).not.toHaveBeenCalled();
+    // A replay never consumes a short order number.
+    expect(mocks.queryRaw).not.toHaveBeenCalled();
   });
 
   it('rejects a key already used by a different cashier', async () => {
@@ -195,14 +205,13 @@ describe('createOrder', () => {
       code: 'VALIDATION_ERROR',
       statusCode: 400,
     });
-    expect(mocks.menuItemFindMany).not.toHaveBeenCalled();
+    expect(mocks.queryRaw).not.toHaveBeenCalled();
     expect(mocks.transaction).not.toHaveBeenCalled();
   });
 
   it('returns the winner when a concurrent retry loses the unique race', async () => {
     mocks.menuItemFindMany.mockResolvedValue([menuItem()] as never);
     mocks.orderFindUnique
-      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({ id: 'order-raced', cashierId: actor.id });
     mocks.transaction.mockRejectedValue(
@@ -233,15 +242,17 @@ describe('createOrder', () => {
       expect.objectContaining({
         data: expect.objectContaining({
           idempotencyKey: 'checkout-key-0003',
-          branch: { connect: { id: 'branch-main' } },
+          shortNumber: 10001,
+          branchId: 'branch-main',
+          cashierId: 'cashier-1',
         }),
       }),
     );
-    expect(tx.ingredientStock.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ ingredientId: 'ing-1', branchId: 'branch-main' }),
-      }),
-    );
+    // Lines go in as one bulk insert; stock is decremented in one statement.
+    expect(tx.orderItem.createMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({ menuItemId: 'menu-1', quantity: 2 })],
+    });
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect(tx.inventoryMovement.createMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.arrayContaining([

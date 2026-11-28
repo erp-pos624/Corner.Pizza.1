@@ -20,6 +20,7 @@ import { CORNER_LOGO_DATA_URL } from '../assets/corner-logo-data';
 import { translate } from '../i18n/dictionaries';
 import { getBridge, hasBridge } from './bridge';
 import {
+  displayOrderNumber,
   formatDateTime,
   formatMoney,
   orderChannelLabel,
@@ -87,6 +88,7 @@ export function receiptLabels(taxRate: string | null): ReceiptLabels {
     delivery: t('invoices.document.delivery'),
     total: t('invoices.document.total'),
     change: t('invoices.document.change'),
+    extra: t('invoices.receipt.extra'),
     orderTypeLabel,
     channelLabel: orderChannelLabel,
     paymentLabel: (method) => paymentMethodLabel(method as never),
@@ -98,9 +100,9 @@ export function receiptLabels(taxRate: string | null): ReceiptLabels {
 export function storeInfo(settings: SettingsDto | null | undefined): StoreInfo {
   return {
     name: settings?.name ?? 'Corner Pizza',
-    address: settings?.address ?? null,
+    address: settings?.receiptAddress || settings?.address || null,
     phone: settings?.phone ?? null,
-    email: settings?.email ?? null,
+    website: settings?.website || null,
     logoDataUrl: CORNER_LOGO_DATA_URL,
   };
 }
@@ -111,7 +113,7 @@ export function printableFromOrder(
   taxRate: string | null = null,
 ): PrintableOrder {
   return {
-    orderNumber: order.orderNumber,
+    orderNumber: displayOrderNumber(order),
     invoiceNumber: order.invoice?.invoiceNumber ?? null,
     createdAt: order.createdAt,
     type: order.type,
@@ -130,7 +132,7 @@ export function printableFromOrder(
       toppings: item.toppings.map((topping) => topping.name),
       note: item.specialInstructions,
       lineTotal: item.lineTotal,
-      categoryId: categoryOf(item.menuItemId),
+      categoryId: item.categoryId ?? categoryOf(item.menuItemId),
     })),
     subtotal: order.subtotal,
     discount: order.discount,
@@ -148,7 +150,7 @@ export function printableFromOrder(
 
 export function printableFromKitchen(order: KitchenOrderDto): PrintableOrder {
   return {
-    orderNumber: order.orderNumber,
+    orderNumber: displayOrderNumber(order),
     invoiceNumber: null,
     createdAt: order.createdAt,
     type: order.type,
@@ -186,7 +188,7 @@ export function printableFromKitchen(order: KitchenOrderDto): PrintableOrder {
 /** A realistic order for previews and test prints. */
 export function sampleOrder(): PrintableOrder {
   return {
-    orderNumber: '1042',
+    orderNumber: '10042',
     invoiceNumber: 'INV-2026-001042',
     createdAt: new Date().toISOString(),
     type: 'TAKEAWAY',
@@ -199,7 +201,7 @@ export function sampleOrder(): PrintableOrder {
     customerAddress: 'Rehab 2, Group 123',
     notes: 'Test print — no charge',
     lines: [
-      { name: 'Margherita', sizeName: 'M', quantity: 1, toppings: [], note: 'Well done', lineTotal: '210.00', categoryId: null },
+      { name: 'Margherita', sizeName: 'M', quantity: 1, toppings: ['Mushrooms', 'Olives'], note: 'Well done', lineTotal: '210.00', categoryId: null },
       { name: 'BBQ Wings', sizeName: '6pc', quantity: 2, toppings: [], note: null, lineTotal: '280.00', categoryId: null },
       { name: 'V-Cola', sizeName: null, quantity: 1, toppings: [], note: null, lineTotal: '40.00', categoryId: null },
     ],
@@ -271,7 +273,9 @@ export interface DispatchResult {
   /** Printers that received the job. */
   sent: string[];
   failed: Array<{ printer: string; error: string }>;
-  /** True when no configured printer could take the job (caller may fall back). */
+  /** Printers this computer cannot reach (e.g. a Windows printer installed elsewhere). */
+  skipped: Array<{ printer: string; reason: string }>;
+  /** True when no configured printer could take the job. */
   noRoute: boolean;
 }
 
@@ -279,8 +283,12 @@ function printingBridge() {
   return hasBridge() ? (getBridge().printing ?? null) : null;
 }
 
-/** Prints an HTML document through a hidden iframe (browser, or no silent route). */
-export function printHtmlWithDialog(html: string): Promise<void> {
+/**
+ * Prints an HTML document through a hidden iframe (browser, or no silent
+ * route). With a paper width, the page is sized to the content so the dialog
+ * shows a single receipt-length page instead of splitting it into several.
+ */
+export function printHtmlWithDialog(html: string, paperWidthMm?: number): Promise<void> {
   return new Promise((resolve) => {
     const frame = document.createElement('iframe');
     frame.setAttribute('aria-hidden', 'true');
@@ -291,6 +299,13 @@ export function printHtmlWithDialog(html: string): Promise<void> {
     frame.srcdoc = html;
     frame.onload = () => {
       try {
+        const doc = frame.contentDocument;
+        if (paperWidthMm && doc) {
+          const heightMm = Math.ceil((doc.documentElement.scrollHeight * 25.4) / 96) + 2;
+          const style = doc.createElement('style');
+          style.textContent = `@page { size: ${paperWidthMm}mm ${heightMm}mm; margin: 0; }`;
+          doc.head.appendChild(style);
+        }
         frame.contentWindow?.focus();
         frame.contentWindow?.print();
       } finally {
@@ -304,27 +319,35 @@ export function printHtmlWithDialog(html: string): Promise<void> {
   });
 }
 
+type SendOutcome =
+  | { ok: true }
+  | { ok: false; error: string }
+  | { ok: false; skipped: string };
+
 async function sendToPrinter(
   printer: PrinterDto,
   blocks: ReceiptBlock[],
-  installed: Set<string> | null,
-): Promise<{ ok: boolean; error?: string; skipped?: boolean }> {
+  installed: InstalledPrinters | null,
+): Promise<SendOutcome> {
   const bridge = printingBridge();
+  if (!bridge) return { ok: false, skipped: 'This screen cannot print silently' };
   if (printer.connection === 'NETWORK') {
-    if (!bridge || !printer.host) return { ok: false, skipped: true };
+    if (!printer.host) return { ok: false, skipped: 'No printer IP address is set' };
     const data = toBase64(receiptToEscPos(blocks, printer.paperWidth));
     for (let copy = 0; copy < printer.copies; copy += 1) {
       const result = await bridge.printRaw({ host: printer.host, port: printer.port, dataBase64: data });
+      // Never retry a raw job: the printer may already have printed part of it.
       if (!result.ok) return { ok: false, error: result.error };
     }
     return { ok: true };
   }
-  if (!bridge || !printer.deviceName || !installed?.has(printer.deviceName)) {
-    return { ok: false, skipped: true };
+  const deviceName = printer.deviceName ? installed?.resolve(printer.deviceName) ?? null : null;
+  if (!deviceName) {
+    return { ok: false, skipped: `"${printer.deviceName ?? ''}" is not installed on this computer` };
   }
   const result = await bridge.printHtml({
     html: receiptToHtml(blocks, printer.paperWidth, printer.template.fontScale),
-    deviceName: printer.deviceName,
+    deviceName,
     paperWidthMm: printer.paperWidth,
     silent: true,
     copies: printer.copies,
@@ -332,14 +355,35 @@ async function sendToPrinter(
   return result.ok ? { ok: true } : { ok: false, error: result.error };
 }
 
-async function installedPrinters(): Promise<Set<string> | null> {
+/** Windows printers on this computer, matched by name regardless of letter case. */
+interface InstalledPrinters {
+  resolve: (name: string) => string | null;
+}
+
+const INSTALLED_TTL_MS = 30_000;
+let installedCache: { at: number; value: Promise<InstalledPrinters | null> } | null = null;
+
+/** One lookup per 30 s instead of one per print job. */
+function installedPrinters(): Promise<InstalledPrinters | null> {
   const bridge = printingBridge();
-  if (!bridge) return null;
-  try {
-    return new Set((await bridge.listPrinters()).map((printer) => printer.name));
-  } catch {
-    return new Set();
-  }
+  if (!bridge) return Promise.resolve(null);
+  const now = Date.now();
+  if (installedCache && now - installedCache.at < INSTALLED_TTL_MS) return installedCache.value;
+  const value = bridge
+    .listPrinters()
+    .then((list) => {
+      const byName = new Map(list.map((printer) => [printer.name.trim().toLowerCase(), printer.name]));
+      return { resolve: (name: string) => byName.get(name.trim().toLowerCase()) ?? null };
+    })
+    .catch(() => ({ resolve: () => null }));
+  installedCache = { at: now, value };
+  return value;
+}
+
+/** Test hook: forget the cached printer list. */
+export function resetPrintCaches(): void {
+  installedCache = null;
+  recentJobs.clear();
 }
 
 export function printersForJob(
@@ -357,36 +401,103 @@ export function printersForJob(
   });
 }
 
+export interface PrintJob {
+  job: PrintJobKind;
+  order?: PrintableOrder;
+  shift?: ShiftDto;
+}
+
+/**
+ * Jobs already sent, keyed `dedupeKey|job|printerId`, so a double click, a
+ * re-render or a retry of the same order never feeds a second sheet.
+ */
+const DEDUPE_MS = 120_000;
+const recentJobs = new Map<string, number>();
+
+function claimJob(key: string): boolean {
+  const now = Date.now();
+  for (const [entry, at] of recentJobs) if (now - at > DEDUPE_MS) recentJobs.delete(entry);
+  if (recentJobs.has(key)) return false;
+  recentJobs.set(key, now);
+  return true;
+}
+
+/**
+ * Sends every job to every matching printer at the same time. Each printer
+ * gets blocks built from its own saved template and, for category printers,
+ * only its own categories' lines; a slow or failing printer never holds up
+ * the others. Printer settings are only read, never changed.
+ */
+export async function dispatchJobs(params: {
+  jobs: readonly PrintJob[];
+  printers: readonly PrinterDto[];
+  settings: SettingsDto | null | undefined;
+  /** Identifies this print run (e.g. the order id); omit for manual reprints. */
+  dedupeKey?: string;
+}): Promise<Map<PrintJobKind, DispatchResult>> {
+  const { jobs, printers, settings, dedupeKey } = params;
+  const results = new Map<PrintJobKind, DispatchResult>();
+  const tasks: Array<{ job: PrintJobKind; printer: PrinterDto; blocks: ReceiptBlock[] }> = [];
+
+  for (const { job, order, shift } of jobs) {
+    const result: DispatchResult = { sent: [], failed: [], skipped: [], noRoute: false };
+    results.set(job, result);
+    for (const printer of printersForJob(job, printers, order ?? null)) {
+      const blocks =
+        job === 'SHIFT_Z_REPORT'
+          ? shift
+            ? zReportBlocks(shift, settings)
+            : []
+          : order
+            ? blocksFor(printer, KIND_FOR_JOB[job], order, settings)
+            : [];
+      if (blocks.length === 0) continue;
+      if (dedupeKey && !claimJob(`${dedupeKey}|${job}|${printer.id}`)) {
+        result.sent.push(printer.name); // already printed for this run
+        continue;
+      }
+      tasks.push({ job, printer, blocks });
+    }
+  }
+
+  if (tasks.length > 0) {
+    const installed = await installedPrinters();
+    const outcomes = await Promise.allSettled(
+      tasks.map((task) => sendToPrinter(task.printer, task.blocks, installed)),
+    );
+    outcomes.forEach((outcome, index) => {
+      const { job, printer } = tasks[index]!;
+      const result = results.get(job)!;
+      if (outcome.status === 'rejected') {
+        const error = outcome.reason instanceof Error ? outcome.reason.message : 'Printing failed';
+        result.failed.push({ printer: printer.name, error });
+      } else if (outcome.value.ok) {
+        result.sent.push(printer.name);
+      } else if ('skipped' in outcome.value) {
+        result.skipped.push({ printer: printer.name, reason: outcome.value.skipped });
+      } else {
+        result.failed.push({ printer: printer.name, error: outcome.value.error });
+      }
+    });
+  }
+
+  for (const result of results.values()) {
+    result.noRoute = result.sent.length === 0 && result.failed.length === 0;
+  }
+  return results;
+}
+
 export async function dispatchPrint(params: {
   job: PrintJobKind;
   printers: readonly PrinterDto[];
   settings: SettingsDto | null | undefined;
   order?: PrintableOrder;
   shift?: ShiftDto;
+  dedupeKey?: string;
 }): Promise<DispatchResult> {
-  const { job, printers, settings } = params;
-  const order = params.order ?? null;
-  const targets = printersForJob(job, printers, order);
-  const result: DispatchResult = { sent: [], failed: [], noRoute: false };
-  if (targets.length === 0) return { ...result, noRoute: true };
-
-  const installed = await installedPrinters();
-  for (const printer of targets) {
-    const blocks =
-      job === 'SHIFT_Z_REPORT'
-        ? params.shift
-          ? zReportBlocks(params.shift, settings)
-          : []
-        : order
-          ? blocksFor(printer, KIND_FOR_JOB[job], order, settings)
-          : [];
-    if (blocks.length === 0) continue;
-    const outcome = await sendToPrinter(printer, blocks, installed);
-    if (outcome.ok) result.sent.push(printer.name);
-    else if (!outcome.skipped) result.failed.push({ printer: printer.name, error: outcome.error ?? 'Failed' });
-  }
-  result.noRoute = result.sent.length === 0 && result.failed.length === 0;
-  return result;
+  const { job, order, shift, ...rest } = params;
+  const results = await dispatchJobs({ ...rest, jobs: [{ job, order, shift }] });
+  return results.get(job)!;
 }
 
 /** One printer, sample order: the dashboard's "Test print" button. */
@@ -400,11 +511,15 @@ export async function testPrint(
       ? 'DISPATCH'
       : 'CUSTOMER';
   const blocks = blocksFor({ ...printer, role: printer.role === 'KITCHEN_BY_CATEGORY' ? 'KITCHEN_ALL' : printer.role }, kind, sampleOrder(), settings);
+  installedCache = null; // a printer may have just been installed
   const outcome = await sendToPrinter(printer, blocks, await installedPrinters());
   if (outcome.ok) return { ok: true };
-  if (outcome.skipped) {
+  if ('skipped' in outcome) {
     // Not reachable silently from here (browser, or printer on another PC).
-    await printHtmlWithDialog(receiptToHtml(blocks, printer.paperWidth, printer.template.fontScale));
+    await printHtmlWithDialog(
+      receiptToHtml(blocks, printer.paperWidth, printer.template.fontScale),
+      printer.paperWidth,
+    );
     return { ok: true, usedDialog: true };
   }
   return { ok: false, error: outcome.error };

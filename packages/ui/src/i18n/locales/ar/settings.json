@@ -15,6 +15,8 @@
     "phonePlaceholder": "+20 100 000 0000",
     "email": "البريد الإلكتروني",
     "emailPlaceholder": "hello@eatcornerpizza.com",
+    "website": "الموقع الإلكتروني (يُطبع على الإيصال)",
+    "receiptAddress": "عنوان الإيصال (مختصر)",
     "addressEn": "العنوان (بالإنجليزية)",
     "addressAr": "العنوان (بالعربية)",
     "addressPlaceholderEn": "Street, district, city",
@@ -68,5 +70,15 @@
   },
   "discard": "تجاهل التغييرات",
   "save": "حفظ الإعدادات",
-  "footer": "تؤثر التغييرات على الطلبات الجديدة فقط. تحتفظ الفواتير السابقة بالقيم الصادرة بها."
+  "footer": "تؤثر التغييرات على الطلبات الجديدة فقط. تحتفظ الفواتير السابقة بالقيم الصادرة بها.",
+  "desktop": {
+    "title": "تطبيق نقطة البيع لويندوز",
+    "description": "ثبّت نقطة بيع كورنر بيتزا على جهاز جديد في المطعم. هذا الرابط يظهر للمسؤولين فقط.",
+    "download": "تحميل نقطة البيع لويندوز (.exe)",
+    "version": "الإصدار {version}",
+    "requirements": "ويندوز 10 أو 11، 64 بت",
+    "unavailable": "لم يُنشر رابط التثبيت بعد (اضبط DESKTOP_DOWNLOAD_URL على الخادم).",
+    "failed": "تعذر تحميل رابط التثبيت.",
+    "smartscreen": "برنامج التثبيت غير موقّع بعد، لذا قد يظهر تحذير \"Windows protected your PC\". اضغط More info ثم Run anyway."
+  }
 }

@@ -15,6 +15,8 @@
     "phonePlaceholder": "+20 100 000 0000",
     "email": "Email",
     "emailPlaceholder": "hello@eatcornerpizza.com",
+    "website": "Website (printed on receipts)",
+    "receiptAddress": "Receipt address (short)",
     "addressEn": "Address (English)",
     "addressAr": "Address (Arabic)",
     "addressPlaceholderEn": "Street, district, city",
@@ -68,5 +70,15 @@
   },
   "discard": "Discard",
   "save": "Save settings",
-  "footer": "Changes affect new orders only. Existing invoices keep the values they were issued with."
+  "footer": "Changes affect new orders only. Existing invoices keep the values they were issued with.",
+  "desktop": {
+    "title": "Windows POS app",
+    "description": "Install Corner Pizza POS on a new restaurant terminal. Only administrators can see this link.",
+    "download": "Download Windows POS (.exe)",
+    "version": "Version {version}",
+    "requirements": "Windows 10 or 11, 64-bit",
+    "unavailable": "No installer link has been published yet (set DESKTOP_DOWNLOAD_URL on the server).",
+    "failed": "Could not load the installer link.",
+    "smartscreen": "The installer is not code-signed yet, so Windows may show \"Windows protected your PC\". Click More info, then Run anyway."
+  }
 }

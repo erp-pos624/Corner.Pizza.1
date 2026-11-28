@@ -27,6 +27,7 @@ import { toast } from '../components/ui/toast';
 import { KitchenSkeleton } from '../components/skeletons/KitchenSkeleton';
 import { KitchenTicket } from '../components/invoice/KitchenTicket';
 import { resolveThermalPaper } from '../lib/receipt-paper';
+import { printElement } from '../lib/print-dialog';
 import { useI18n, type Translate, type TranslationKey } from '../i18n';
 import { api } from '../lib/api';
 import { useStationPrinting } from '../hooks/useStationPrinting';
@@ -37,6 +38,7 @@ import {
   orderChannelLabel,
   orderStatusLabel,
   orderTypeLabel,
+  displayOrderNumber,
 } from '../lib/format';
 
 const POLL_INTERVAL_MS = 5_000;
@@ -133,7 +135,7 @@ function TicketCard({
       >
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="numeric truncate text-base font-bold">{order.orderNumber}</h3>
+            <h3 className="numeric truncate text-base font-bold">#{displayOrderNumber(order)}</h3>
             {isPending ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-white">
                 <BellRing className="h-3 w-3" />
@@ -321,7 +323,7 @@ export function KitchenPage(): ReactElement {
     onSuccess: (updated) => {
       toast.success(
         t('kitchen.toast.moved', {
-          order: updated.orderNumber,
+          order: displayOrderNumber(updated),
           status: orderStatusLabel(updated.status),
         }),
         t('kitchen.toast.updatedTitle'),
@@ -347,10 +349,13 @@ export function KitchenPage(): ReactElement {
     },
   });
 
+  const ticketPrintRef = useRef<HTMLDivElement>(null);
   const printTicket = async (): Promise<void> => {
     setPrinting(true);
     try {
-      const result = await api.print();
+      const result = await printElement(ticketPrintRef.current, {
+        paperWidthMm: Number(resolveThermalPaper()),
+      });
       if (!result.ok && !result.cancelled) {
         toast.error(result.error, t('kitchen.detail.printFailed'));
       }
@@ -497,7 +502,7 @@ export function KitchenPage(): ReactElement {
           }}
         >
           <DialogContent
-            title={detail.orderNumber}
+            title={`#${displayOrderNumber(detail)}`}
             description={`${orderTypeLabel(detail.type)}${
               detail.tableNumber
                 ? ` · ${t('kitchen.ticket.table', { number: detail.tableNumber })}`
@@ -577,7 +582,7 @@ export function KitchenPage(): ReactElement {
                 </Button>
               </div>
               <div className="max-h-[42vh] overflow-auto rounded-lg print:max-h-none print:overflow-visible">
-                <div className="print-area mx-auto w-fit">
+                <div ref={ticketPrintRef} className="print-area mx-auto w-fit">
                   <KitchenTicket order={detail} paper={resolveThermalPaper()} />
                 </div>
               </div>

@@ -1,14 +1,16 @@
 import { ArrowRight, ShoppingBag, Trash2, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { errorMessage } from '../lib/api';
 import { formatMoney } from '../lib/format';
 import { useMenu } from '../lib/menu';
+import { pickUpsell, type UpsellPick } from '../lib/upsell';
 import { cartCount, useCart } from '../store/cart';
 import { useCartDrawer } from '../store/cart-drawer';
 import { FulfillmentToggle, Totals, useQuote } from './OrderSummary';
 import { MealImage, Notice, QuantityStepper, cx } from './ui';
+import { UpsellDialog } from './UpsellDialog';
 
 /** Slide-over cart: the single place a customer reviews and checks out. */
 export function CartDrawer(): ReactElement {
@@ -19,10 +21,22 @@ export function CartDrawer(): ReactElement {
   const fulfillment = useCart((state) => state.fulfillment);
   const setQuantity = useCart((state) => state.setQuantity);
   const remove = useCart((state) => state.remove);
+  const add = useCart((state) => state.add);
+  const attemptKey = useCart((state) => state.attemptKey);
   const { menu, branch } = useMenu();
   const quote = useQuote(open ? branch?.id : undefined);
+  const navigate = useNavigate();
+  const [upsellOpen, setUpsellOpen] = useState(false);
+  // The suggestions show once per cart; any cart change makes a new attempt.
+  const upsellShownFor = useRef<string | null>(null);
+  const upsellGroups = useMemo(
+    () => (menu ? pickUpsell(menu, new Set(lines.map((line) => line.menuItemId))) : []),
+    [menu, lines],
+  );
 
   const [rendered, setRendered] = useState(false);
+  const upsellOpenRef = useRef(false);
+  upsellOpenRef.current = upsellOpen;
   const closeRef = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
 
@@ -43,7 +57,9 @@ export function CartDrawer(): ReactElement {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') closeDrawer();
+      if (event.key !== 'Escape') return;
+      if (upsellOpenRef.current) setUpsellOpen(false);
+      else closeDrawer();
     };
     window.addEventListener('keydown', onKey);
     const focusTimer = window.setTimeout(() => closeRef.current?.focus(), 60);
@@ -54,6 +70,42 @@ export function CartDrawer(): ReactElement {
       restoreFocus.current?.focus();
     };
   }, [open, closeDrawer]);
+
+  useEffect(() => {
+    if (!open) setUpsellOpen(false);
+  }, [open]);
+
+  const goToCheckout = (): void => {
+    setUpsellOpen(false);
+    closeDrawer();
+    navigate('/checkout');
+  };
+
+  const startCheckout = (): void => {
+    if (upsellGroups.length > 0 && upsellShownFor.current !== attemptKey) {
+      upsellShownFor.current = attemptKey;
+      setUpsellOpen(true);
+      return;
+    }
+    goToCheckout();
+  };
+
+  const addSuggestions = (picks: UpsellPick[]): void => {
+    for (const pick of picks) {
+      add({
+        menuItemId: pick.item.id,
+        sizeId: pick.sizeId,
+        toppingIds: [],
+        quantity: 1,
+        specialInstructions: '',
+        name: pick.item.name,
+        sizeName: pick.sizeName,
+        toppingNames: [],
+        imageUrl: pick.item.imageUrl,
+      });
+    }
+    goToCheckout();
+  };
 
   const count = cartCount(lines);
   const currency = quote.data?.currency ?? menu?.currency ?? 'EGP';
@@ -216,21 +268,30 @@ export function CartDrawer(): ReactElement {
                   {t('cart.checkout')}
                 </button>
               ) : (
-                <Link
-                  to="/checkout"
-                  onClick={closeDrawer}
+                <button
+                  type="button"
+                  onClick={startCheckout}
                   className="btn-primary mt-4 h-12 w-full text-base"
                 >
                   {t('cart.checkout')}
                   <ArrowRight className="h-4 w-4 rtl:-scale-x-100" />
-                </Link>
+                </button>
               )}
-              <button type="button" onClick={closeDrawer} className="btn-quiet mt-1.5 w-full">
+              <Link to="/meals" onClick={closeDrawer} className="btn-quiet mt-1.5 w-full">
                 {t('cart.addMore')}
-              </button>
+              </Link>
             </footer>
           </>
         )}
+        {upsellOpen ? (
+          <UpsellDialog
+            groups={upsellGroups}
+            currency={currency}
+            onAdd={addSuggestions}
+            onSkip={goToCheckout}
+            onClose={() => setUpsellOpen(false)}
+          />
+        ) : null}
       </section>
     </div>
   );

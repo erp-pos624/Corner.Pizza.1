@@ -25,7 +25,7 @@ function Brand(): ReactElement {
           Corner Pizza
         </span>
         <span className="mt-0.5 block whitespace-nowrap text-[10px] font-semibold uppercase tracking-[0.22em] text-gold">
-          Eastcourt Rehab 2
+          Eastcourt • Rehab 2
         </span>
       </span>
     </Link>
@@ -268,15 +268,9 @@ function Footer(): ReactElement {
       </div>
       <div className="border-t border-line">
         <div className="page flex flex-wrap items-center justify-between gap-3 py-5 text-sm text-cream-faint">
+          {/* Staff sign-in and the POS installer are not linked for customers:
+              staff open /dashboard directly, admins download from Settings. */}
           <p>{t('footer.legal', { year: new Date().getFullYear() })}</p>
-          <span className="flex flex-wrap items-center gap-4">
-            <Link to="/download" className="transition duration-200 ease-out hover:text-cream">
-              {t('footer.download')}
-            </Link>
-            <Link to="/dashboard" className="transition duration-200 ease-out hover:text-cream">
-              {t('footer.staff')}
-            </Link>
-          </span>
         </div>
       </div>
     </footer>

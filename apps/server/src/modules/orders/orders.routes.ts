@@ -6,6 +6,7 @@ import {
   orderAddItemsSchema,
   orderCancelSchema,
   orderCreateSchema,
+  orderNumberLeaseSchema,
   orderQuerySchema,
   orderRefundSchema,
   orderSettleSchema,
@@ -13,6 +14,7 @@ import {
   type OrderAddItemsInput,
   type OrderCancelInput,
   type OrderCreateInput,
+  type OrderNumberLeaseInput,
   type OrderQuery,
   type OrderRefundInput,
   type OrderSettleInput,
@@ -58,6 +60,30 @@ ordersRouter.post(
       orderContext(req),
     );
     res.status(201).json(order);
+  }),
+);
+
+/** A block of short numbers this till can print while offline. */
+ordersRouter.post(
+  '/number-lease',
+  authorize('orders:create'),
+  rateLimit({ name: 'orders:number-lease', windowMs: 60_000, max: 20 }),
+  validate({ body: orderNumberLeaseSchema }),
+  asyncHandler(async (req, res) => {
+    const input = req.body as OrderNumberLeaseInput;
+    const lease = await ordersService.leaseShortNumbers(req.user!, orderContext(req), input.count);
+    res.status(201).json(lease);
+  }),
+);
+
+/** A manager has checked an order synced from an offline till. */
+ordersRouter.post(
+  '/:id/reviewed',
+  authorize('orders:cancel'),
+  validate({ params: idParams }),
+  asyncHandler(async (req, res) => {
+    const order = await ordersService.markOrderReviewed(req.params.id!, req.user!);
+    res.status(200).json(order);
   }),
 );
 

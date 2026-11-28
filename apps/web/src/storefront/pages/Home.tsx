@@ -187,13 +187,16 @@ function Hero({
             className="absolute inset-[1%] rounded-full border border-line/70"
             aria-hidden="true"
           />
-          <img
-            src={copy.imageUrl ?? hero}
-            alt={line(copy.imageAlt)}
-            className="relative h-full w-full animate-spin-in rounded-full object-cover shadow-[0_40px_80px_-20px_rgba(0,0,0,0.8)]"
-            // React 18 only passes the lower-case attribute through to the DOM.
-            {...{ fetchpriority: 'high' }}
-          />
+          {/* The banner picture opens the menu, like the primary button. */}
+          <Link to="/meals" className="relative block h-full w-full rounded-full" tabIndex={-1}>
+            <img
+              src={copy.imageUrl ?? hero}
+              alt={line(copy.imageAlt)}
+              className="relative h-full w-full animate-spin-in rounded-full object-cover shadow-[0_40px_80px_-20px_rgba(0,0,0,0.8)]"
+              // React 18 only passes the lower-case attribute through to the DOM.
+              {...{ fetchpriority: 'high' }}
+            />
+          </Link>
 
           {spotlight && price ? (
             <Link
