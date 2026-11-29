@@ -1,0 +1,68 @@
+name: Publish desktop release
+
+# Publishes a Windows installer that the "Desktop release" workflow already
+# built, as a GitHub Release. Run it by hand from the Actions tab (or the API)
+# with the build's run id. It refuses to publish unless the installer's SHA-256
+# matches the value you pass in, so the release always matches what Vercel's
+# DESKTOP_SHA256 says.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run id of the successful "Desktop release" build'
+        required: true
+      tag:
+        description: 'Release tag, e.g. desktop-v0.2.0'
+        required: true
+      title:
+        description: 'Release title, e.g. Corner POS 0.2.0'
+        required: true
+      sha256:
+        description: 'Expected SHA-256 of CornerPOS-Setup.exe'
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: corner-pos-windows
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: artifact
+
+      - name: Verify installer checksum
+        env:
+          EXPECTED: ${{ inputs.sha256 }}
+        run: |
+          file=artifact/squirrel.windows/x64/CornerPOS-Setup.exe
+          test -f "$file" || { echo "::error::$file not found in the artifact"; exit 1; }
+          actual=$(sha256sum "$file" | cut -d' ' -f1)
+          echo "SHA-256: $actual"
+          expected=$(echo "$EXPECTED" | tr 'A-F' 'a-f')
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Checksum mismatch: expected $expected, got $actual"
+            exit 1
+          fi
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          SHA: ${{ inputs.sha256 }}
+        run: |
+          notes=".github/release-notes/${TAG}.md"
+          if [ -f "$notes" ]; then cp "$notes" notes.md; else echo "Corner Pizza POS for Windows." > notes.md; fi
+          printf '\n**SHA-256** (`CornerPOS-Setup.exe`):\n`%s`\n' "$SHA" >> notes.md
+          gh release create "$TAG" artifact/squirrel.windows/x64/CornerPOS-Setup.exe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$TITLE" --notes-file notes.md
