@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
-import type { KitchenOrderDto, OrderDto, SettingsDto, ShiftDto } from '@posshope/shared';
+import type { KitchenOrderDto, OrderDto, PrinterDto, SettingsDto, ShiftDto } from '@posshope/shared';
 import { toast } from '../components/ui/toast';
 import { useI18n } from '../i18n';
 import { api } from '../lib/api';
@@ -15,6 +15,8 @@ import {
 } from '../lib/print-service';
 
 const PRINTERS_KEY = ['printers'] as const;
+/** How old the printer setup may be when a ticket is printed. */
+const PRINTERS_FRESH_MS = 15_000;
 /** A missing printer is reported once per this window, not on every order. */
 const SKIP_NOTICE_MS = 10 * 60_000;
 const skipNotices = new Map<string, number>();
@@ -34,7 +36,11 @@ export function useStationPrinting(options: {
   const printersQuery = useQuery({
     queryKey: PRINTERS_KEY,
     queryFn: () => api.printers.list(),
-    staleTime: 60_000,
+    staleTime: PRINTERS_FRESH_MS,
+    // Printers deleted or re-added in the dashboard on another computer show
+    // up here without restarting the till.
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
   });
   const printers = useMemo(() => printersQuery.data ?? [], [printersQuery.data]);
   const { settings, categoryOf } = options;
@@ -44,17 +50,20 @@ export function useStationPrinting(options: {
   const autoKitchen = hasCapability(device, 'AUTO_PRINT_KITCHEN');
 
   /**
-   * The saved printer setup, waiting for it if the first order is placed
-   * before the background load finished (that race used to drop prints).
+   * The saved printer setup as the dashboard has it now. A list older than
+   * PRINTERS_FRESH_MS is fetched again before printing (ensureQueryData used
+   * to return any cached list, so a till kept printing with printers that had
+   * been deleted and re-added). Offline, the last known list is used.
    */
   const loadPrinters = useCallback(async () => {
     try {
-      return await queryClient.ensureQueryData({
+      return await queryClient.fetchQuery({
         queryKey: PRINTERS_KEY,
         queryFn: () => api.printers.list(),
+        staleTime: PRINTERS_FRESH_MS,
       });
     } catch {
-      return printersQuery.data ?? [];
+      return queryClient.getQueryData<PrinterDto[]>(PRINTERS_KEY) ?? printersQuery.data ?? [];
     }
   }, [queryClient, printersQuery.data]);
 
