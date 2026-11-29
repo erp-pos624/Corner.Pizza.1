@@ -172,5 +172,14 @@
     "ref": "Talabat order number",
     "refPlaceholder": "Talabat order # (e.g. 123456789)",
     "hint": "Tracked as Talabat in orders and reports. Payment defaults to Wallet so it stays out of the cash drawer."
+  },
+  "offline": {
+    "savedTitle": "Saved offline",
+    "saved": "Order #{number} is saved on this till and will sync automatically when the connection is back.",
+    "noNumbers": "This till has no offline order numbers left. Reconnect to the internet once to get more.",
+    "blockedDelivery": "Delivery orders need a connection. Take it as takeaway, or wait for the connection.",
+    "blockedTab": "Open tabs need a connection.",
+    "blockedTable": "Choosing a table from the floor plan needs a connection. Type the table number instead.",
+    "blockedPayment": "Only cash payments can be taken offline."
   }
 }

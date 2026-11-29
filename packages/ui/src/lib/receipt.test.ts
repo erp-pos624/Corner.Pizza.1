@@ -33,13 +33,14 @@ const labels: ReceiptLabels = {
   delivery: 'Delivery',
   total: 'TOTAL',
   change: 'Change',
+  extra: 'Extra',
   orderTypeLabel: (type) => type,
   channelLabel: (channel) => (channel === 'TALABAT' ? 'Talabat' : channel),
   paymentLabel: (method) => method,
   formatMoney: (value) => `EGP ${value}`,
   formatDateTime: () => '25/11/2026 14:00',
 };
-const store = { name: 'Corner Pizza', address: 'EASTERN COURT, REHAB 2', phone: '01557075252', email: 'order@eatcornerpizza.com', logoDataUrl: null };
+const store = { name: 'Corner Pizza', address: 'EASTERN COURT, REHAB 2', phone: '01557075252', website: 'eatcornerpizza.com', logoDataUrl: null };
 
 function textOf(blocks: ReceiptBlock[]): string {
   return blocks
@@ -74,10 +75,43 @@ describe('customer receipt', () => {
     expect(text).not.toContain('Tax (14.00%)');
   });
 
-  it('prints store contact details and the Talabat order number', () => {
-    expect(text).toContain('order@eatcornerpizza.com');
-    expect(text).toContain('01557075252');
+  it('prints the short address, phone with icon, then the website, and no email', () => {
+    const lines = text.split('\n');
+    const address = lines.indexOf('EASTERN COURT, REHAB 2');
+    expect(address).toBeGreaterThan(-1);
+    expect(lines[address + 1]).toBe('☎ 01557075252');
+    expect(lines[address + 2]).toBe('eatcornerpizza.com');
+    expect(text).not.toContain('@');
     expect(text).toContain('Source | Talabat #123456789');
+  });
+
+  it('prints only the short order number, never the long invoice number', () => {
+    const short = textOf(
+      buildReceipt({
+        kind: 'CUSTOMER',
+        order: order({ orderNumber: '57348', invoiceNumber: 'INV-20261126-97C27E' }),
+        store,
+        template: defaultTemplateFor('CUSTOMER_RECEIPT'),
+        labels,
+      }),
+    );
+    expect(short).toContain('Order #57348');
+    expect(short).not.toContain('INV-');
+  });
+
+  it('labels added toppings as extras', () => {
+    const withToppings = textOf(
+      buildReceipt({
+        kind: 'CUSTOMER',
+        order: order({
+          lines: [{ ...order().lines[0]!, toppings: ['Mushrooms', 'Olives'] }],
+        }),
+        store,
+        template: defaultTemplateFor('CUSTOMER_RECEIPT'),
+        labels,
+      }),
+    );
+    expect(withToppings).toContain('+ Extra: Mushrooms, Olives');
   });
 
   it('adds an exclusive-tax row only for VAT added on top', () => {
@@ -136,6 +170,18 @@ describe('renderers', () => {
     expect(html).not.toContain('<script>x');
   });
 
+  it('starts the HTML receipt with at most 1mm of top padding', () => {
+    const html = receiptToHtml(blocks, 80, 'NORMAL');
+    const top = /body \{[^}]*padding: (\d+(?:\.\d+)?)mm/u.exec(html)?.[1];
+    expect(Number(top)).toBeLessThanOrEqual(1);
+  });
+
+  it('prints "Tel:" for the phone icon on ESC/POS printers', () => {
+    const text = new TextDecoder().decode(receiptToEscPos(blocks, 80));
+    expect(text).toContain('Tel: 01557075252');
+    expect(text).not.toContain('☎');
+  });
+
   it('renders a QR code as inline SVG', () => {
     const html = receiptToHtml([{ kind: 'qr', data: 'https://eatcornerpizza.com' }], 80, 'NORMAL');
     expect(html).toContain('<svg');
@@ -145,6 +191,10 @@ describe('renderers', () => {
     const bytes = receiptToEscPos(blocks, 80);
     expect(Array.from(bytes.slice(0, 2))).toEqual([0x1b, 0x40]);
     expect(Array.from(bytes.slice(-4))).toEqual([0x1d, 0x56, 0x42, 0x00]);
+    // No blank line feeds before the cut: they would end up as empty paper
+    // at the top of the next receipt.
+    // The cut follows the final "align left" command directly.
+    expect(Array.from(bytes.slice(-7, -4))).toEqual([0x1b, 0x61, 0x00]);
     expect(Array.from(bytes).every((byte) => byte < 0x80 || byte === 0x00)).toBe(true);
     expect(columnsFor(58)).toBe(32);
   });

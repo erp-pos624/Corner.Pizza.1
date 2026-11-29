@@ -1,7 +1,13 @@
 import type { ReactElement } from 'react';
 import type { KitchenOrderDto } from '@posshope/shared';
 import cornerLogo from '../../assets/corner-logo.svg';
-import { formatDateTime, formatNumber, formatTime, orderTypeLabel } from '../../lib/format';
+import {
+  displayOrderNumber,
+  formatDateTime,
+  formatNumber,
+  formatTime,
+  orderTypeLabel,
+} from '../../lib/format';
 import type { ThermalPaper } from '../../lib/receipt-paper';
 import { useI18n } from '../../i18n';
 
@@ -11,6 +17,7 @@ export type KitchenTicketOrder = Pick<
   KitchenOrderDto,
   'orderNumber' | 'type' | 'tableNumber' | 'createdAt' | 'notes'
 > & {
+  shortNumber?: number | null;
   items: ReadonlyArray<
     Pick<
       KitchenOrderDto['items'][number],
@@ -75,7 +82,7 @@ export function KitchenTicket({
 
       <div className="divider" />
 
-      <div className="row"><span>{t('invoices.document.order')}</span><strong>{order.orderNumber}</strong></div>
+      <div className="row" style={{ fontSize: narrow ? 14 : 17 }}><span>{t('invoices.document.order')}</span><strong>#{displayOrderNumber(order)}</strong></div>
       <div className="row"><span>{t('invoices.document.orderReceived')}</span><span>{formatTime(order.createdAt)}</span></div>
       <div className="row"><span>{t('invoices.document.service')}</span><span>{orderType}{tableLabel ? ` · ${tableLabel}` : ''}</span></div>
 
@@ -98,8 +105,8 @@ export function KitchenTicket({
             {item.sizeName ? ` (${item.sizeName})` : ''}
           </div>
           {item.toppings.length > 0 ? (
-            <div style={{ paddingInlineStart: '3mm', fontSize: 9.5 }}>
-              + {item.toppings.join(', ')}
+            <div style={{ paddingInlineStart: '3mm', fontSize: 10.5, fontWeight: 700 }}>
+              + {t('invoices.receipt.extra')}: {item.toppings.join(', ')}
             </div>
           ) : null}
           {item.specialInstructions ? (

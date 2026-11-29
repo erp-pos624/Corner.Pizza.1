@@ -33,6 +33,28 @@ export type OrderPaymentInput = z.infer<typeof orderPaymentInputSchema>;
 const uniquePaymentMethods = (payments: readonly { method: string }[]): boolean =>
   new Set(payments.map((payment) => payment.method)).size === payments.length;
 
+/**
+ * Set when a desktop till rang the order up without a connection and is now
+ * syncing it from its outbox. The amounts are what the customer paid and what
+ * was printed; the server keeps them even if its own prices differ, and flags
+ * any difference for review.
+ */
+export const offlineOrderSchema = z
+  .object({
+    capturedAt: z.string().datetime({ offset: true }),
+    /** Short number printed on the receipt, from a block leased to this till. */
+    shortNumber: z.number().int().positive().max(2_000_000_000),
+    /** The cashier who rang it up (the till may sync under another login). */
+    capturedById: z.string().trim().min(1).max(64),
+    subtotal: moneyString,
+    discount: moneyString,
+    tax: moneyString,
+    taxIncluded: moneyString,
+    total: moneyString,
+  })
+  .strict();
+export type OfflineOrderInput = z.infer<typeof offlineOrderSchema>;
+
 export const orderCreateSchema = z
   .object({
     /** Client-generated key so a retried checkout returns the original order. */
@@ -62,9 +84,27 @@ export const orderCreateSchema = z
       .max(PAYMENT_METHODS.length)
       .default([])
       .refine(uniquePaymentMethods, 'Each payment method can only be used once'),
+    offline: offlineOrderSchema.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
+    if (value.offline) {
+      const cashOnly = value.payments.every((payment) => payment.method === 'CASH');
+      if (
+        !value.idempotencyKey ||
+        value.type === 'DELIVERY' ||
+        value.tableId ||
+        value.payLater ||
+        value.isCod ||
+        !cashOnly
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Offline orders are cash takeaway or dine-in orders with an idempotency key',
+          path: ['offline'],
+        });
+      }
+    }
     if ((value.customerLat == null) !== (value.customerLng == null)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -158,6 +198,8 @@ export const orderQuerySchema = paginationSchema.extend({
   tableId: z.string().trim().min(1).optional(),
   openTabs: queryBoolean.optional(),
   today: queryBoolean.optional(),
+  /** Orders synced from a till's offline outbox with a price, stock or number conflict. */
+  needsReview: queryBoolean.optional(),
 });
 export type OrderQuery = z.infer<typeof orderQuerySchema>;
 
@@ -175,6 +217,12 @@ export const orderCancelSchema = z
   })
   .strict();
 export type OrderCancelInput = z.infer<typeof orderCancelSchema>;
+
+/** Number block for a till to print while offline. */
+export const orderNumberLeaseSchema = z
+  .object({ count: z.coerce.number().int().min(5).max(100).default(25) })
+  .strict();
+export type OrderNumberLeaseInput = z.infer<typeof orderNumberLeaseSchema>;
 
 export const invoiceQuerySchema = paginationSchema.extend({
   q: optionalTrimmedString(120),

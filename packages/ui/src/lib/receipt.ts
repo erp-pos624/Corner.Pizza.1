@@ -63,11 +63,16 @@ export interface PrintableOrder {
 
 export interface StoreInfo {
   name: string;
+  /** Short receipt address, e.g. "EASTERN COURT, REHAB 2". */
   address: string | null;
   phone: string | null;
-  email: string | null;
+  /** Printed under the phone number, e.g. "eatcornerpizza.com". */
+  website: string | null;
   logoDataUrl: string | null;
 }
+
+/** Printed before the phone number; ESC/POS output swaps it for "Tel:". */
+export const PHONE_ICON = '☎';
 
 /** Every label the layout prints, already translated by the caller. */
 export interface ReceiptLabels {
@@ -92,6 +97,8 @@ export interface ReceiptLabels {
   delivery: string;
   total: string;
   change: string;
+  /** Prefix for added toppings, e.g. "Extra". */
+  extra: string;
   orderTypeLabel: (type: OrderType) => string;
   channelLabel: (channel: OrderChannel) => string;
   paymentLabel: (method: string) => string;
@@ -145,7 +152,12 @@ export function buildReceipt(options: BuildOptions): ReceiptBlock[] {
     blocks.push({ kind: 'text', text: store.name, align: 'center', bold: true, size: 'lg' });
   }
   if (template.showStoreDetails) {
-    for (const detail of [store.address, store.phone, store.email]) {
+    const details = [
+      store.address,
+      store.phone ? `${PHONE_ICON} ${store.phone}` : null,
+      store.website,
+    ];
+    for (const detail of details) {
       if (detail) blocks.push({ kind: 'text', text: detail, align: 'center', size: 'sm' });
     }
   }
@@ -167,9 +179,8 @@ export function buildReceipt(options: BuildOptions): ReceiptBlock[] {
 
   // Order details
   if (template.showOrderMeta) {
-    if (kind === 'CUSTOMER' && order.invoiceNumber) {
-      blocks.push({ kind: 'row', left: labels.invoice, right: order.invoiceNumber, size: 'sm' });
-    }
+    // The short order number above is the only reference printed; the long
+    // INV-… number stays on the A4 invoice and in the dashboard.
     blocks.push({ kind: 'row', left: labels.date, right: labels.formatDateTime(order.createdAt), size: 'sm' });
     blocks.push({ kind: 'row', left: labels.type, right: labels.orderTypeLabel(order.type), size: 'sm' });
     if (order.channel !== 'POS') {
@@ -213,7 +224,12 @@ export function buildReceipt(options: BuildOptions): ReceiptBlock[] {
       blocks.push({ kind: 'text', text: name, bold: true, size: itemSize });
     }
     if (line.toppings.length > 0) {
-      blocks.push({ kind: 'text', text: `  + ${line.toppings.join(', ')}`, size: kind === 'KITCHEN' ? 'md' : 'sm' });
+      blocks.push({
+        kind: 'text',
+        text: `  + ${labels.extra}: ${line.toppings.join(', ')}`,
+        bold: kind === 'KITCHEN',
+        size: kind === 'KITCHEN' ? 'md' : 'sm',
+      });
     }
     if (template.showItemNotes && line.note) {
       blocks.push({ kind: 'text', text: `  “${line.note}”`, bold: kind === 'KITCHEN', size: kind === 'KITCHEN' ? 'md' : 'sm' });
@@ -328,12 +344,13 @@ export function receiptToHtml(
 @page { size: ${paper}mm auto; margin: 0; }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: #fff; color: #000; }
-body { width: ${width}mm; margin: 0 auto; padding: 2mm 0 6mm; font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif; line-height: 1.3; }
+body { width: ${width}mm; margin: 0 auto; padding: 1mm 0 4mm; font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif; line-height: 1.3; }
 .c { text-align: center; } .rt { text-align: right; } .b { font-weight: 700; }
 .row { display: flex; justify-content: space-between; gap: 2mm; }
 .row .r { text-align: end; white-space: nowrap; }
 hr { border: 0; border-top: 1px dashed #000; margin: 1.5mm 0; }
-.logo { max-width: 26mm; max-height: 18mm; }
+.logo { display: block; margin: 0 auto; max-width: 26mm; max-height: 18mm; }
+body > :first-child { margin-top: 0; }
 .qr svg { width: 26mm; height: 26mm; margin-top: 2mm; }
 </style></head><body>${body}</body></html>`;
 }
@@ -354,6 +371,7 @@ export function columnsFor(paper: PaperWidth): number {
  */
 function ascii(value: string): string {
   return value
+    .replace(/☎\s*/gu, 'Tel: ')
     .replace(/[×]/gu, 'x')
     .replace(/[“”]/gu, '"')
     .replace(/[−–—]/gu, '-')
@@ -448,7 +466,10 @@ export function receiptToEscPos(blocks: readonly ReceiptBlock[], paper: PaperWid
   }
   size('md');
   align('left');
-  push(0x0a, 0x0a, 0x0a, 0x1d, 0x56, 0x42, 0x00); // feed and partial cut
+  // GS V 66 0: feed just far enough for the last line to clear the cutter,
+  // then partial cut. Extra line feeds here would stay above the print head
+  // and come out as blank paper at the top of the *next* receipt.
+  push(0x1d, 0x56, 0x42, 0x00);
   return Uint8Array.from(bytes);
 }
 

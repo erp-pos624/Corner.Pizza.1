@@ -33,7 +33,14 @@ export interface ApiErrorShape {
 }
 
 export type ApiResponse<T = unknown> =
-  { ok: true; status: number; data: T } | { ok: false; status: number; error: ApiErrorShape };
+  | {
+      ok: true;
+      status: number;
+      data: T;
+      /** Served from the desktop app's offline copy because the server was unreachable. */
+      stale?: boolean;
+    }
+  | { ok: false; status: number; error: ApiErrorShape };
 
 export type ClientPlatform = 'desktop' | 'web';
 
@@ -104,6 +111,12 @@ export interface PrintOptions {
   deviceName?: string;
   /** Language for print failure messages. */
   language?: Language;
+  /**
+   * Exact page size for the OS dialog, so a thermal receipt prints as one
+   * receipt-length page instead of splitting across default-size pages.
+   * Desktop-only.
+   */
+  pageSize?: { widthMm: number; heightMm: number };
 }
 
 export type PrintResult = { ok: true } | { ok: false; cancelled: boolean; error: string };
@@ -141,6 +154,60 @@ export interface PrintingBridge {
   printRaw(job: RawPrintJob): Promise<PrintResult>;
 }
 
+/** A cash order the till took offline, waiting to be sent to the server. */
+export interface OutboxEntrySummary {
+  id: string;
+  shortNumber: number;
+  createdAt: string;
+  total: string;
+  cashierName: string | null;
+  state: 'PENDING' | 'SYNCED' | 'NEEDS_REVIEW';
+  attempts: number;
+  lastError: string | null;
+  /** The server's order number once synced. */
+  serverOrderNumber: string | null;
+  /** The server flagged a price, stock or numbering difference. */
+  conflicts: boolean;
+}
+
+export interface OutboxStatus {
+  /** Orders still waiting to sync. */
+  pending: number;
+  /** Orders the server refused; kept for a manager, never dropped. */
+  needsReview: number;
+  /** Synced orders the server flagged for review. */
+  flagged: number;
+  /** Short numbers left for offline orders on this till. */
+  numbersLeft: number;
+  syncing: boolean;
+  lastSyncAt: string | null;
+  /** The last sync attempt could not reach the server. */
+  offline: boolean;
+}
+
+export interface OutboxEnqueueInput {
+  idempotencyKey: string;
+  shortNumber: number;
+  /** The exact `POST /orders` body, including its `offline` block. */
+  body: unknown;
+  total: string;
+  cashierName: string | null;
+}
+
+/** Desktop-only offline order queue; absent in the browser build. */
+export interface OutboxBridge {
+  /** Next short number from this till's leased block, or null if none are left. */
+  takeNumber(): Promise<number | null>;
+  enqueue(entry: OutboxEnqueueInput): Promise<{ ok: true } | { ok: false; error: string }>;
+  list(): Promise<OutboxEntrySummary[]>;
+  status(): Promise<OutboxStatus>;
+  /** Try to send everything now (e.g. the connection just came back). */
+  syncNow(): Promise<OutboxStatus>;
+  /** Put an order the server refused back in the queue. */
+  retry(id: string): Promise<OutboxStatus>;
+  onStatus(listener: (status: OutboxStatus) => void): () => void;
+}
+
 export interface ClientBridge {
   appInfo(): Promise<AppInfo>;
   health(): Promise<ServerHealth>;
@@ -159,4 +226,6 @@ export interface ClientBridge {
   print(options?: PrintOptions): Promise<PrintResult>;
   /** Silent and network printing; only the desktop app provides it. */
   printing?: PrintingBridge;
+  /** Offline order queue; only the desktop app provides it. */
+  outbox?: OutboxBridge;
 }

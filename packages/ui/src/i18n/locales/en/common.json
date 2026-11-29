@@ -10,7 +10,30 @@
   "offline": {
     "title": "Oops — no internet",
     "body": "We can't reach the server right now. Check your Wi-Fi or network cable — we'll reconnect automatically.",
-    "checking": "Checking…"
+    "checking": "Checking…",
+    "banner": {
+      "offlineTitle": "Offline",
+      "offline": "Cash orders are saved on this till and sync automatically.",
+      "waiting": "{count} waiting",
+      "syncing": "Syncing {count} offline orders…",
+      "attention": "{count} offline orders need attention",
+      "flagged": "{count} synced with differences to review",
+      "numbersLow": "Only {count} offline order numbers left",
+      "view": "View",
+      "retry": "Retry",
+      "syncNow": "Sync now",
+      "dialogTitle": "Offline orders on this till",
+      "dialogDescription": "Cash orders taken without a connection. They are sent to the server in the order they were rung up and are never deleted before the server confirms them.",
+      "empty": "No offline orders on this till.",
+      "state": {
+        "PENDING": "Waiting",
+        "SYNCED": "Synced",
+        "NEEDS_REVIEW": "Needs attention"
+      },
+      "synced": "Synced as {number}",
+      "differences": "Synced with differences: check it in Orders → Needs review",
+      "lastSync": "Last sync {date}"
+    }
   },
   "charts": {
     "trendAria": "Trend chart",
@@ -294,6 +317,7 @@
     "failed": "Export failed"
   },
   "printing": {
-    "failedTitle": "Printer \"{printer}\" failed"
+    "failedTitle": "Printer \"{printer}\" failed",
+    "noKitchenRoute": "The kitchen ticket was not printed: no kitchen printer on this computer took it. Check Settings → Printers."
   }
 }

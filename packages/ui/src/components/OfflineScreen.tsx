@@ -2,19 +2,27 @@ import { Loader2, RefreshCw, WifiOff } from 'lucide-react';
 import type { ReactElement } from 'react';
 import { useI18n } from '../i18n';
 import { api } from '../lib/api';
+import { getBridge, hasBridge } from '../lib/bridge';
 import { useConnectionStatus } from '../lib/connection';
+import { OfflineBanner } from './OfflineBanner';
 import { Button } from './ui/button';
 
 /**
- * Full-window notice shown in the desktop and staff web clients when the API
- * cannot be reached. It disappears on its own once a periodic probe succeeds.
+ * What staff see when the API cannot be reached. The desktop till keeps
+ * working (cash orders wait in its outbox), so it gets a slim status strip;
+ * the browser dashboard, which cannot queue orders, keeps the full-window
+ * notice. Both clear on their own once a periodic probe succeeds.
  */
 export function OfflineScreen(): ReactElement | null {
   const { t } = useI18n();
   const { offline, checking, recheck } = useConnectionStatus(() =>
     api.health().then((health) => health.reachable),
   );
+  const outbox = hasBridge() ? getBridge().outbox : undefined;
 
+  if (outbox) {
+    return <OfflineBanner outbox={outbox} offline={offline} checking={checking} recheck={recheck} />;
+  }
   if (!offline) return null;
 
   return (

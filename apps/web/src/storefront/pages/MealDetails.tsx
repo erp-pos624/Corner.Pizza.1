@@ -251,13 +251,6 @@ export function MealDetailsPage(): ReactElement {
             />
           </div>
 
-          {item.ingredients.length > 0 ? (
-            <div className="mt-9">
-              <h2 className="text-lg font-semibold">{t('meal.ingredientsTitle')}</h2>
-              <p className="mt-2 text-cream-dim">{item.ingredients.join(', ')}.</p>
-            </div>
-          ) : null}
-
           {/* Add bar: inline on desktop, pinned to the bottom of the screen on phones. */}
           <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-forest/95 px-4 py-3 backdrop-blur-sm lg:static lg:mt-10 lg:border-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
             <div className="mx-auto flex max-w-page items-center gap-3">

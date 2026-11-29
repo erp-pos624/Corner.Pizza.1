@@ -1,0 +1,276 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  defaultTemplateFor,
+  type HtmlPrintJob,
+  type PrinterDto,
+  type RawPrintJob,
+} from '@posshope/shared';
+import { setBridge } from './bridge';
+import { dispatchJobs, resetPrintCaches, sampleOrder } from './print-service';
+import type { PrintableOrder } from './receipt';
+
+/**
+ * The client's three stations as saved in the dashboard: a customer receipt
+ * at the cashier, pizza categories on the pizza line, everything else on the
+ * kitchen printer. Each has its own template; none of it may be overridden.
+ */
+const base: Omit<PrinterDto, 'id' | 'name' | 'role' | 'template'> = {
+  branchId: 'b',
+  connection: 'SPOOLER',
+  deviceName: null,
+  host: null,
+  port: 9100,
+  paperWidth: 80,
+  categoryIds: [],
+  channels: [],
+  copies: 1,
+  isActive: true,
+  sortOrder: 0,
+  updatedAt: '',
+};
+const cashier: PrinterDto = {
+  ...base,
+  id: 'cashier',
+  name: 'cashier',
+  role: 'CUSTOMER_RECEIPT',
+  deviceName: 'XP-80C Cashier',
+  template: { ...defaultTemplateFor('CUSTOMER_RECEIPT'), footerEn: 'CASHIER-FOOTER' },
+};
+const pizzaLine: PrinterDto = {
+  ...base,
+  id: 'pizza',
+  name: 'pizza line',
+  role: 'KITCHEN_BY_CATEGORY',
+  categoryIds: ['cat-pizza'],
+  deviceName: 'XP-80C Pizza',
+  template: { ...defaultTemplateFor('KITCHEN_BY_CATEGORY'), headerNote: 'PIZZA-HEADER' },
+};
+const kitchen: PrinterDto = {
+  ...base,
+  id: 'kitchen',
+  name: 'kitchen',
+  role: 'KITCHEN_BY_CATEGORY',
+  categoryIds: ['cat-apps', 'cat-hoagies'],
+  connection: 'NETWORK',
+  host: '192.168.1.50',
+  template: { ...defaultTemplateFor('KITCHEN_BY_CATEGORY'), headerNote: 'KITCHEN-HEADER' },
+};
+const stations = [cashier, pizzaLine, kitchen];
+
+function order(): PrintableOrder {
+  return {
+    ...sampleOrder(),
+    channel: 'POS',
+    externalRef: null,
+    orderNumber: '10001',
+    lines: [
+      {
+        name: 'Pepperoni',
+        sizeName: 'L',
+        quantity: 1,
+        toppings: ['Mushrooms'],
+        note: null,
+        lineTotal: '300.00',
+        categoryId: 'cat-pizza',
+      },
+      {
+        name: 'Buffalo Chicken Hoagie',
+        sizeName: null,
+        quantity: 1,
+        toppings: [],
+        note: null,
+        lineTotal: '220.00',
+        categoryId: 'cat-hoagies',
+      },
+      {
+        name: 'French Fries',
+        sizeName: null,
+        quantity: 1,
+        toppings: [],
+        note: null,
+        lineTotal: '60.00',
+        categoryId: 'cat-apps',
+      },
+    ],
+  };
+}
+
+let htmlJobs: HtmlPrintJob[];
+let rawJobs: RawPrintJob[];
+let release: () => void;
+
+function installBridge(options: { installed?: string[]; holdHtml?: boolean } = {}): void {
+  htmlJobs = [];
+  rawJobs = [];
+  let gate: Promise<void> = Promise.resolve();
+  if (options.holdHtml) gate = new Promise((resolve) => (release = resolve));
+  setBridge({
+    printing: {
+      listPrinters: vi.fn(async () =>
+        (options.installed ?? ['XP-80C Cashier', 'XP-80C Pizza']).map((name) => ({
+          name,
+          displayName: name,
+          isDefault: false,
+        })),
+      ),
+      printHtml: vi.fn(async (job: HtmlPrintJob) => {
+        htmlJobs.push(job);
+        await gate;
+        return { ok: true as const };
+      }),
+      printRaw: vi.fn(async (job: RawPrintJob) => {
+        rawJobs.push(job);
+        return { ok: true as const };
+      }),
+    },
+  } as never);
+}
+
+const rawText = (job: RawPrintJob): string => atob(job.dataBase64);
+
+beforeEach(() => {
+  resetPrintCaches();
+  installBridge();
+});
+afterEach(() => setBridge(null));
+
+describe('station dispatch for a new order', () => {
+  it('prints at all three stations, each with its own template and only its own items', async () => {
+    const results = await dispatchJobs({
+      jobs: [
+        { job: 'KITCHEN', order: order() },
+        { job: 'CUSTOMER_RECEIPT', order: order() },
+      ],
+      printers: stations,
+      settings: null,
+      dedupeKey: 'order-1',
+    });
+
+    expect(results.get('KITCHEN')?.sent.sort()).toEqual(['kitchen', 'pizza line']);
+    expect(results.get('CUSTOMER_RECEIPT')?.sent).toEqual(['cashier']);
+
+    const byDevice = new Map(htmlJobs.map((job) => [job.deviceName, job.html]));
+    const cashierHtml = byDevice.get('XP-80C Cashier')!;
+    const pizzaHtml = byDevice.get('XP-80C Pizza')!;
+    const kitchenText = rawText(rawJobs[0]!);
+
+    // Cashier: full receipt with prices and its own footer, every line.
+    expect(cashierHtml).toContain('CASHIER-FOOTER');
+    expect(cashierHtml).toContain('Pepperoni');
+    expect(cashierHtml).toContain('French Fries');
+    expect(cashierHtml).toMatch(/TOTAL/u);
+
+    // Pizza line: only pizza, its own header, no money.
+    expect(pizzaHtml).toContain('PIZZA-HEADER');
+    expect(pizzaHtml).toContain('Pepperoni');
+    expect(pizzaHtml).toContain('+ Extra: Mushrooms');
+    expect(pizzaHtml).not.toContain('Hoagie');
+    expect(pizzaHtml).not.toContain('French Fries');
+    expect(pizzaHtml).not.toMatch(/TOTAL|300\.00/u);
+
+    // Kitchen (network ESC/POS): hoagie and fries only, its own header.
+    expect(kitchenText).toContain('KITCHEN-HEADER');
+    expect(kitchenText).toContain('Buffalo Chicken Hoagie');
+    expect(kitchenText).toContain('French Fries');
+    expect(kitchenText).not.toContain('Pepperoni');
+    expect(rawJobs[0]!.host).toBe('192.168.1.50');
+  });
+
+  it('sends every printer its job at the same time instead of one after another', async () => {
+    installBridge({ holdHtml: true });
+    const pending = dispatchJobs({
+      jobs: [
+        { job: 'KITCHEN', order: order() },
+        { job: 'CUSTOMER_RECEIPT', order: order() },
+      ],
+      printers: stations,
+      settings: null,
+    });
+    // Both spooler jobs are already submitted while the first is still printing.
+    await vi.waitFor(() => expect(htmlJobs).toHaveLength(2));
+    expect(rawJobs).toHaveLength(1);
+    release();
+    await pending;
+  });
+
+  it('never prints the same order twice at a station', async () => {
+    const run = () =>
+      dispatchJobs({
+        jobs: [{ job: 'KITCHEN', order: order() }],
+        printers: stations,
+        settings: null,
+        dedupeKey: 'order-1',
+      });
+    await Promise.all([run(), run()]);
+    await run();
+    expect(htmlJobs).toHaveLength(1);
+    expect(rawJobs).toHaveLength(1);
+  });
+
+  it('matches the saved Windows printer name regardless of letter case', async () => {
+    installBridge({ installed: ['xp-80c cashier', 'XP-80C PIZZA'] });
+    const results = await dispatchJobs({
+      jobs: [{ job: 'CUSTOMER_RECEIPT', order: order() }],
+      printers: stations,
+      settings: null,
+    });
+    expect(results.get('CUSTOMER_RECEIPT')?.sent).toEqual(['cashier']);
+    expect(htmlJobs[0]?.deviceName).toBe('xp-80c cashier');
+  });
+
+  it('reports a station whose printer is not installed on this computer', async () => {
+    installBridge({ installed: ['XP-80C Cashier'] });
+    const results = await dispatchJobs({
+      jobs: [{ job: 'KITCHEN', order: order() }],
+      printers: stations,
+      settings: null,
+    });
+    const kitchenResult = results.get('KITCHEN')!;
+    expect(kitchenResult.sent).toEqual(['kitchen']);
+    expect(kitchenResult.skipped).toEqual([
+      { printer: 'pizza line', reason: '"XP-80C Pizza" is not installed on this computer' },
+    ]);
+    expect(kitchenResult.noRoute).toBe(false);
+  });
+
+  it('keeps printing at the other stations when one fails', async () => {
+    setBridge({
+      printing: {
+        listPrinters: async () => [
+          { name: 'XP-80C Cashier', displayName: '', isDefault: false },
+          { name: 'XP-80C Pizza', displayName: '', isDefault: false },
+        ],
+        printHtml: async (job: HtmlPrintJob) =>
+          job.deviceName === 'XP-80C Pizza'
+            ? { ok: false as const, cancelled: false, error: 'Paper out' }
+            : { ok: true as const },
+        printRaw: async () => {
+          throw new Error('socket closed');
+        },
+      },
+    } as never);
+    const results = await dispatchJobs({
+      jobs: [
+        { job: 'KITCHEN', order: order() },
+        { job: 'CUSTOMER_RECEIPT', order: order() },
+      ],
+      printers: stations,
+      settings: null,
+    });
+    expect(results.get('CUSTOMER_RECEIPT')?.sent).toEqual(['cashier']);
+    expect(results.get('KITCHEN')?.failed).toEqual([
+      { printer: 'pizza line', error: 'Paper out' },
+      { printer: 'kitchen', error: 'socket closed' },
+    ]);
+  });
+
+  it('leaves the saved printer settings untouched', async () => {
+    const snapshot = JSON.stringify(stations);
+    await dispatchJobs({
+      jobs: [{ job: 'KITCHEN', order: order() }],
+      printers: stations,
+      settings: null,
+    });
+    expect(JSON.stringify(stations)).toBe(snapshot);
+  });
+});

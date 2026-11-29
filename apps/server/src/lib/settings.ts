@@ -15,6 +15,8 @@ export async function getSettings(client: PrismaLike = prisma): Promise<Restaura
       id: 'default',
       name: 'Corner Pizza',
       tagline: 'Fresh from the oven, made to be shared.',
+      website: 'eatcornerpizza.com',
+      receiptAddress: 'EASTERN COURT, REHAB 2',
       taxRate: BUSINESS_DEFAULTS.taxRate,
       deliveryFee: BUSINESS_DEFAULTS.deliveryFee,
       maxCashierDiscountPct: BUSINESS_DEFAULTS.maxCashierDiscountPct,

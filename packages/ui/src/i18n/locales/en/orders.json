@@ -101,6 +101,14 @@
       "payment": "Payment",
       "total": "Total",
       "placed": "Placed"
-    }
+    },
+    "needsReview": "Needs review",
+    "offline": "Offline"
+  },
+  "offline": {
+    "title": "Rung up offline on {date}, synced later",
+    "markReviewed": "Mark reviewed",
+    "reviewedToast": "Marked as reviewed",
+    "clean": "Synced exactly as rung up."
   }
 }

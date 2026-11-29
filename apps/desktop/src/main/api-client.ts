@@ -8,7 +8,20 @@ import type {
   ServerHealth,
   SessionState,
 } from '../shared/ipc.js';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { permissionsForRole } from '@posshope/shared';
 import type { SessionStore } from './session.js';
+
+/**
+ * Reads the register needs to keep selling without a connection. Their last
+ * good answer is kept on disk and served (marked `stale`) while offline.
+ * Printer settings are only ever read and copied here, never changed.
+ */
+const OFFLINE_READS = new Set(['/menu/catalog', '/settings', '/printers', '/tables']);
+
+type RefreshOutcome = 'ok' | 'rejected' | 'unreachable';
 
 interface RawSessionResponse {
   user: LoginResult['user'];
@@ -32,7 +45,39 @@ export class ApiClient {
     private readonly baseUrl: string,
     private readonly terminalId: string,
     private readonly onSessionChanged: (state: SessionState) => void,
-  ) {}
+    /** Folder for the offline copies of `OFFLINE_READS`; omit to disable. */
+    private readonly cacheDir: string | null = null,
+  ) {
+    if (cacheDir && !existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
+  }
+
+  private cacheFile(payload: ApiRequestPayload): string | null {
+    if (!this.cacheDir || payload.method !== 'GET' || !OFFLINE_READS.has(payload.path)) return null;
+    const query = Object.entries(payload.query ?? {})
+      .filter(([, value]) => value !== undefined && value !== '')
+      .sort(([a], [b]) => a.localeCompare(b));
+    const key = JSON.stringify([payload.path, query, payload.branchId ?? null]);
+    return join(this.cacheDir, `${createHash('sha1').update(key).digest('hex')}.json`);
+  }
+
+  private saveOffline(file: string, data: unknown): void {
+    try {
+      const temp = `${file}.tmp`;
+      writeFileSync(temp, JSON.stringify({ savedAt: new Date().toISOString(), data }), 'utf8');
+      renameSync(temp, file);
+    } catch {
+      // A missing offline copy only matters during an outage.
+    }
+  }
+
+  private readOffline<T>(file: string): T | undefined {
+    try {
+      if (!existsSync(file)) return undefined;
+      return (JSON.parse(readFileSync(file, 'utf8')) as { data: T }).data;
+    } catch {
+      return undefined;
+    }
+  }
 
   get apiBaseUrl(): string {
     return this.baseUrl;
@@ -237,8 +282,13 @@ export class ApiClient {
 
   /** Attempts a silent token refresh. Returns true when a new token is available. */
   private async refresh(): Promise<boolean> {
+    return (await this.refreshOutcome()) === 'ok';
+  }
+
+  /** Like `refresh`, but tells a rejected token apart from an unreachable server. */
+  private async refreshOutcome(): Promise<RefreshOutcome> {
     const session = this.sessions.get();
-    if (!session) return false;
+    if (!session) return 'rejected';
 
     try {
       const response = await this.raw('/api/v1/auth/refresh', {
@@ -247,22 +297,41 @@ export class ApiClient {
         body: JSON.stringify({ refreshToken: session.refreshToken }),
         timeoutMs: 8_000,
       });
+      if (response.status >= 500) return 'unreachable';
       const parsed = await this.parse<RawSessionResponse>(response);
       if (!parsed.ok) {
         this.sessions.clear();
         this.onSessionChanged(this.sessionState());
-        return false;
+        return 'rejected';
       }
       const data = parsed.data!;
       this.adoptSession(data);
-      return true;
+      return 'ok';
     } catch {
-      return false;
+      return 'unreachable';
+    }
+  }
+
+  /**
+   * Authenticated request. For the register's offline reads, a network
+   * failure returns the last good answer (marked `stale`) instead of an error.
+   */
+  async request<T>(payload: ApiRequestPayload): Promise<ApiResponse<T>> {
+    const file = this.cacheFile(payload);
+    if (!file) return this.requestOnline<T>(payload);
+    try {
+      const response = await this.requestOnline<T>(payload);
+      if (response.ok) this.saveOffline(file, response.data);
+      return response;
+    } catch (error) {
+      const cached = this.readOffline<T>(file);
+      if (cached === undefined) throw error;
+      return { ok: true, status: 200, data: cached, stale: true };
     }
   }
 
   /** Authenticated request with a single transparent refresh-and-retry. */
-  async request<T>(payload: ApiRequestPayload): Promise<ApiResponse<T>> {
+  private async requestOnline<T>(payload: ApiRequestPayload): Promise<ApiResponse<T>> {
     const language = payload.query?.lang === 'ar' ? 'ar' : 'en';
     if (!this.sessions.get()) {
       return {
@@ -331,8 +400,20 @@ export class ApiClient {
       accessTokenExpiresAt: 0,
     });
 
-    const ok = await this.refresh();
-    if (!ok) this.sessions.clear();
-    return ok;
+    const outcome = await this.refreshOutcome();
+    if (outcome === 'ok') return true;
+    // Offline at start-up: keep the signed-in cashier so the till can still
+    // take cash orders. The token is refreshed as soon as the server answers;
+    // a rejected token still signs the till out.
+    const current = this.sessions.get();
+    if (outcome === 'unreachable' && persisted.user && current && !current.user.mustChangePassword) {
+      this.sessions.set({
+        ...current,
+        permissions: permissionsForRole(current.user.role as Parameters<typeof permissionsForRole>[0]),
+      });
+      return true;
+    }
+    this.sessions.clear();
+    return false;
   }
 }

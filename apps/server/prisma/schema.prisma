@@ -714,6 +714,11 @@ model Discount {
 model Order {
   id                String          @id @default(cuid())
   orderNumber       String          @unique
+  /**
+   * Short customer-facing number from the running `order_counters` sequence
+   * (printed on receipts and kitchen tickets). Null for orders created before it existed.
+   */
+  shortNumber       Int?            @unique
   idempotencyKey    String?         @unique
   type              OrderType
   channel           OrderChannel    @default(POS)
@@ -763,6 +768,17 @@ model Order {
    * Requisition snapshot for orders that deduct stock when payment lands.
    */
   stockPlan         Json?
+  /**
+   * When a till rang this order up without a connection (synced later from its
+   * outbox). Null for orders placed online.
+   */
+  offlineCapturedAt DateTime?
+  /**
+   * Synced from an offline till with a price, stock, numbering or shift
+   * difference a manager should look at. `syncConflicts` lists them.
+   */
+  needsReview       Boolean         @default(false)
+  syncConflicts     Json?
   completedAt       DateTime?
   dispatchedAt      DateTime?
   deliveredAt       DateTime?
@@ -788,6 +804,7 @@ model Order {
   onlinePayment      OnlinePayment?
 
   @@index([orderNumber])
+  @@index([needsReview])
   @@index([status, createdAt])
   @@index([type])
   @@index([channel, createdAt])
@@ -1293,6 +1310,27 @@ model StockAlert {
   @@map("stock_alerts")
 }
 
+/// Short-number blocks handed to a till so it can number orders while offline.
+model OrderNumberLease {
+  id          String   @id @default(cuid())
+  terminalId  String
+  startNumber Int
+  endNumber   Int
+  userId      String?
+  createdAt   DateTime @default(now())
+
+  @@index([terminalId, startNumber])
+  @@map("order_number_leases")
+}
+
+/// Running counters, one row per sequence. `order` issues short order numbers.
+model OrderCounter {
+  id    String @id
+  value Int
+
+  @@map("order_counters")
+}
+
 model RestaurantSettings {
   id                    String      @id @default("default")
   name                  String      @default("Corner Pizza")
@@ -1303,6 +1341,14 @@ model RestaurantSettings {
   addressAr             String?
   phone                 String?
   email                 String?
+  /**
+   * Website printed on receipts under the phone number (e.g. eatcornerpizza.com).
+   */
+  website               String?
+  /**
+   * Short address for receipts; falls back to `address` when empty.
+   */
+  receiptAddress        String?
   taxRate               Decimal     @default(14) @db.Decimal(5, 2)
   deliveryFee           Decimal     @default(25) @db.Decimal(14, 2)
   maxCashierDiscountPct Decimal     @default(20) @db.Decimal(5, 2)

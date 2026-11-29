@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ApiClient } from './main/api-client.js';
 import { SessionStore } from './main/session.js';
+import { Outbox } from './main/outbox.js';
 import { listPrinters, printHtml, printRaw } from './main/printing.js';
 import type {
   ApiRequestPayload,
@@ -11,6 +12,7 @@ import type {
   ChangePasswordPayload,
   HtmlPrintJob,
   LoginPayload,
+  OutboxEnqueueInput,
   PrintOptions,
   PrintResult,
   RawPrintJob,
@@ -44,6 +46,7 @@ app.setName('Corner Pizza');
 let mainWindow: BrowserWindow | null = null;
 let sessionStore: SessionStore;
 let apiClient: ApiClient;
+let outbox: Outbox;
 
 /** A stable identifier for this physical terminal (recorded in the audit log). */
 function resolveTerminalId(): string {
@@ -313,6 +316,19 @@ function registerIpcHandlers(): void {
             silent: options?.silent ?? false,
             printBackground: options?.printBackground ?? true,
             ...(options?.deviceName ? { deviceName: options.deviceName } : {}),
+            // A receipt sized to its content prints as one page; without this
+            // the printer's default page size splits it ("pages 1-4").
+            ...(options?.pageSize &&
+            options.pageSize.widthMm > 0 &&
+            options.pageSize.heightMm > 0
+              ? {
+                  pageSize: {
+                    width: Math.round(options.pageSize.widthMm * 1000),
+                    height: Math.round(Math.min(options.pageSize.heightMm, 3000) * 1000),
+                  },
+                  margins: { marginType: 'none' as const },
+                }
+              : {}),
           },
           (success, failureReason) => {
             if (success) {
@@ -330,6 +346,24 @@ function registerIpcHandlers(): void {
       }),
   );
 
+  // Offline order queue: cash orders taken without a connection.
+  ipcMain.handle(IPC.outboxTakeNumber, () => outbox.takeNumber());
+  ipcMain.handle(IPC.outboxEnqueue, (_event: IpcMainInvokeEvent, entry: OutboxEnqueueInput) => {
+    const result = outbox.enqueue(entry);
+    if (result.ok) void outbox.sync(true);
+    return result;
+  });
+  ipcMain.handle(IPC.outboxList, () => outbox.list());
+  ipcMain.handle(IPC.outboxStatus, () => outbox.status());
+  ipcMain.handle(IPC.outboxSyncNow, async () => {
+    await outbox.refillNumbers();
+    return outbox.sync(true);
+  });
+  ipcMain.handle(IPC.outboxRetry, async (_event: IpcMainInvokeEvent, id: string) => {
+    if (typeof id === 'string') outbox.retry(id);
+    return outbox.sync(true);
+  });
+
   // Station printers: list installed printers, silent receipts, raw ESC/POS.
   ipcMain.handle(IPC.printersList, (event: IpcMainInvokeEvent) => listPrinters(event.sender));
   ipcMain.handle(IPC.printersPrintHtml, (event: IpcMainInvokeEvent, job: HtmlPrintJob) =>
@@ -343,7 +377,25 @@ function registerIpcHandlers(): void {
 void app.whenReady().then(async () => {
   app.setAppUserModelId('com.cornerpizza.pos');
   sessionStore = new SessionStore();
-  apiClient = new ApiClient(sessionStore, API_BASE_URL, resolveTerminalId(), notifySession);
+  apiClient = new ApiClient(
+    sessionStore,
+    API_BASE_URL,
+    resolveTerminalId(),
+    (state) => {
+      notifySession(state);
+      // Signing in (or a refreshed token) is the moment to send waiting orders.
+      if (state.authenticated) {
+        void outbox?.refillNumbers();
+        void outbox?.sync(true);
+      }
+    },
+    join(app.getPath('userData'), 'offline-cache'),
+  );
+  outbox = new Outbox(app.getPath('userData'), {
+    request: (payload) => apiClient.request(payload),
+    isSignedIn: () => apiClient.sessionState().authenticated,
+    onStatus: (status) => mainWindow?.webContents.send(IPC.outboxChanged, status),
+  });
 
   registerIpcHandlers();
   buildMenu();
@@ -352,6 +404,7 @@ void app.whenReady().then(async () => {
   // Restore a previous session in the background; the renderer is notified.
   void apiClient.restore().then((restored) => {
     if (restored) notifySession(apiClient.sessionState());
+    outbox.start();
   });
 
   app.on('activate', () => {

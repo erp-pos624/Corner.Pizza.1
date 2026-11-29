@@ -1,7 +1,7 @@
 {
   "name": "@posshope/desktop",
   "productName": "Corner Pizza",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "private": true,
   "description": "Corner Pizza â€” restaurant POS and management (Electron desktop client)",
   "main": ".vite/build/main.js",
@@ -12,7 +12,8 @@
     "package": "electron-forge package",
     "make": "electron-forge make",
     "icons": "electron scripts/generate-icons.cjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "vitest run --dir src"
   },
   "dependencies": {
     "@posshope/shared": "workspace:*",
@@ -36,6 +37,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "electron": "^33.3.1",
+    "lodash": "4.18.1",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",

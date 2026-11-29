@@ -8,6 +8,9 @@ import type {
   HtmlPrintJob,
   LocalPrinterInfo,
   LoginPayload,
+  OutboxEnqueueInput,
+  OutboxEntrySummary,
+  OutboxStatus,
   PosshopeBridge,
   PrintOptions,
   PrintResult,
@@ -53,6 +56,21 @@ const bridge: PosshopeBridge = {
       ipcRenderer.invoke(IPC.printersPrintHtml, job) as Promise<PrintResult>,
     printRaw: (job: RawPrintJob): Promise<PrintResult> =>
       ipcRenderer.invoke(IPC.printersPrintRaw, job) as Promise<PrintResult>,
+  },
+  outbox: {
+    takeNumber: (): Promise<number | null> => ipcRenderer.invoke(IPC.outboxTakeNumber),
+    enqueue: (entry: OutboxEnqueueInput) => ipcRenderer.invoke(IPC.outboxEnqueue, entry),
+    list: (): Promise<OutboxEntrySummary[]> => ipcRenderer.invoke(IPC.outboxList),
+    status: (): Promise<OutboxStatus> => ipcRenderer.invoke(IPC.outboxStatus),
+    syncNow: (): Promise<OutboxStatus> => ipcRenderer.invoke(IPC.outboxSyncNow),
+    retry: (id: string): Promise<OutboxStatus> => ipcRenderer.invoke(IPC.outboxRetry, id),
+    onStatus: (listener: (status: OutboxStatus) => void): (() => void) => {
+      const handler = (_event: unknown, status: OutboxStatus) => listener(status);
+      ipcRenderer.on(IPC.outboxChanged, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC.outboxChanged, handler);
+      };
+    },
   },
 };
 

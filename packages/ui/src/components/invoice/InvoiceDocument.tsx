@@ -1,9 +1,11 @@
-import { Mail, MapPin, Phone, Printer } from 'lucide-react';
+import { Globe, MapPin, Phone, Printer } from 'lucide-react';
 import type { ReactElement } from 'react';
 import { fromMinorUnits, toMinorUnits, type OrderDto, type SettingsDto } from '@posshope/shared';
 import cornerLogo from '../../assets/corner-logo.svg';
 import type { ThermalPaper } from '../../lib/receipt-paper';
+import { PHONE_ICON } from '../../lib/receipt';
 import {
+  displayOrderNumber,
   formatDateTime,
   formatMoney,
   formatNumber,
@@ -50,7 +52,11 @@ export function InvoiceDocument({
   const { t } = useI18n();
   const narrow = paper === '58';
   const printedAt = new Date();
-  const contact = [settings.address, settings.phone, settings.email].filter(Boolean).join(' · ');
+  const receiptAddress = settings.receiptAddress || settings.address;
+  const contact = [settings.address, settings.phone ? `${PHONE_ICON} ${settings.phone}` : null, settings.website]
+    .filter(Boolean)
+    .join(' · ');
+  const shortNumber = displayOrderNumber(order);
   const paymentStatus = translate(getActiveLanguage(), `labels.paymentStatus.${order.paymentStatus}`);
   const tableLabel = order.tableNumber ? t('invoices.document.table', { number: order.tableNumber }) : '';
   const prepMinutes = estimatePrepMinutes(order);
@@ -88,14 +94,14 @@ export function InvoiceDocument({
             {settings.name}
           </p>
           {settings.tagline ? <p style={{ margin: '2px 0 0', fontSize: 9.5 }}>{settings.tagline}</p> : null}
-          {settings.phone ? <p style={{ margin: '2px 0 0', fontSize: 9.5 }}>{settings.phone}</p> : null}
-          {settings.address ? <p style={{ margin: '2px 0 0', fontSize: 9 }}>{settings.address}</p> : null}
+          {receiptAddress ? <p style={{ margin: '2px 0 0', fontSize: 9 }}>{receiptAddress}</p> : null}
+          {settings.phone ? <p style={{ margin: '2px 0 0', fontSize: 9.5 }}>{PHONE_ICON} {settings.phone}</p> : null}
+          {settings.website ? <p style={{ margin: '2px 0 0', fontSize: 9 }}>{settings.website}</p> : null}
         </div>
 
         <div className="divider" />
 
-        <div className="row"><span>{t('invoices.document.invoice')}</span><strong>{invoiceNumber}</strong></div>
-        <div className="row"><span>{t('invoices.document.order')}</span><strong>{order.orderNumber}</strong></div>
+        <div className="row" style={{ fontSize: narrow ? 13 : 15 }}><span>{t('invoices.document.order')}</span><strong>#{shortNumber}</strong></div>
         <div className="row"><span>{t('invoices.document.date')}</span><span>{formatDateTime(order.createdAt)}</span></div>
         <div className="row"><span>{t('invoices.document.cashier')}</span><span>{order.cashierName}</span></div>
         <div className="row"><span>{t('invoices.document.service')}</span><span>{orderTypeLabel(order.type)}{tableLabel ? ` · ${tableLabel}` : ''}</span></div>
@@ -129,7 +135,8 @@ export function InvoiceDocument({
             </div>
             {item.toppings.length > 0 ? (
               <div style={{ paddingInlineStart: '3mm', fontSize: 9.5 }}>
-                + {item.toppings.map((topping) => topping.name).join(', ')}
+                + {t('invoices.receipt.extra')}:{' '}
+                {item.toppings.map((topping) => topping.name).join(', ')}
               </div>
             ) : null}
             {item.specialInstructions ? (
@@ -203,7 +210,7 @@ export function InvoiceDocument({
             <div style={{ marginTop: '2mm', fontSize: '9.5px', color: '#6b7280', display: 'flex', flexDirection: 'column', gap: '0.5mm' }}>
               {settings.address ? <span><MapPin size={10} style={{ display: 'inline', marginInlineEnd: 3 }} />{settings.address}</span> : null}
               {settings.phone ? <span><Phone size={10} style={{ display: 'inline', marginInlineEnd: 3 }} />{settings.phone}</span> : null}
-              {settings.email ? <span><Mail size={10} style={{ display: 'inline', marginInlineEnd: 3 }} />{settings.email}</span> : null}
+              {settings.website ? <span><Globe size={10} style={{ display: 'inline', marginInlineEnd: 3 }} />{settings.website}</span> : null}
             </div>
           </div>
         </div>
@@ -211,7 +218,7 @@ export function InvoiceDocument({
         <div style={{ textAlign: 'end' }}>
           <p style={{ margin: 0, fontSize: '22px', fontWeight: 800, letterSpacing: '0.08em', color: '#A32026' }}>{t('invoices.document.invoiceTitle')}</p>
           <p style={{ margin: '1.5mm 0 0', fontSize: '12px', fontWeight: 700 }}>{invoiceNumber}</p>
-          <p style={{ margin: '0.5mm 0 0', fontSize: '10px', color: '#6b7280' }}>{t('invoices.document.order')} {order.orderNumber}</p>
+          <p style={{ margin: '0.5mm 0 0', fontSize: '10px', color: '#6b7280' }}>{t('invoices.document.order')} #{shortNumber}</p>
           <p style={{ margin: '2mm 0 0', fontSize: '10px', color: '#374151' }}>{formatDateTime(order.createdAt)}</p>
           <p style={{ margin: '0.5mm 0 0', fontSize: '10px', color: '#374151' }}>{t('invoices.document.cashier')}: {order.cashierName}</p>
           <p style={{ margin: '0.5mm 0 0', fontSize: '10px', color: '#374151' }}>{orderTypeLabel(order.type)}{tableLabel ? ` · ${tableLabel}` : ''}</p>

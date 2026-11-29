@@ -282,4 +282,115 @@ describe('orders concurrency regression', () => {
       .reduce((sum, entry) => sum + Number(entry.quantity), 0);
     expect(planned).toBeCloseTo(4 * recipeUnits, 6);
   });
+
+  async function levels(ids: string[]): Promise<Map<string, number>> {
+    const rows = await prisma.ingredientStock.findMany({
+      where: { branchId, ingredientId: { in: ids } },
+      select: { ingredientId: true, currentStock: true },
+    });
+    return new Map(rows.map((row) => [row.ingredientId, Number(row.currentStock)]));
+  }
+
+  it('sells concurrently across shared ingredients without deadlocks or lost stock', async () => {
+    const ids = [ingredientId, secondIngredientId, thirdIngredientId];
+    const before = await levels(ids);
+    const carts = [
+      [
+        { menuItemId: multiItemId, quantity: 1, toppingIds: [] },
+        { menuItemId, quantity: 1, toppingIds: [] },
+      ],
+      [
+        { menuItemId, quantity: 1, toppingIds: [] },
+        { menuItemId: multiItemId, quantity: 1, toppingIds: [] },
+      ],
+    ];
+    const results = await Promise.allSettled(
+      Array.from({ length: 12 }, (_, index) =>
+        orders.createOrder(
+          {
+            type: 'TAKEAWAY',
+            payLater: false,
+            isCod: false,
+            items: carts[index % 2]!,
+            payments: [{ method: 'CASH', amount: '1000.00' }],
+          },
+          actor,
+          { branchId, terminalId: `TST-TILL-${index % 3}` },
+        ),
+      ),
+    );
+    const rejected = results.filter((result) => result.status === 'rejected');
+    expect(rejected.map((result) => String((result as PromiseRejectedResult).reason))).toEqual([]);
+
+    const after = await levels(ids);
+    // Every order: dough 0.1 (combo) + 0.1 (pizza); cheese 0.1; sauce 0.1.
+    expect(before.get(ingredientId)! - after.get(ingredientId)!).toBeCloseTo(12 * 0.2, 3);
+    expect(before.get(secondIngredientId)! - after.get(secondIngredientId)!).toBeCloseTo(12 * 0.1, 3);
+    expect(before.get(thirdIngredientId)! - after.get(thirdIngredientId)!).toBeCloseTo(12 * 0.1, 3);
+
+    const fulfilled = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+    const shortNumbers = new Set(fulfilled.map((order) => order.shortNumber));
+    expect(shortNumbers.size).toBe(12);
+    // Lines keep the order they were rung up in.
+    const sample = fulfilled.find((order) => order.items[0]?.menuItemId === multiItemId)!;
+    expect(sample.items.map((item) => item.menuItemId)).toEqual([multiItemId, menuItemId]);
+  });
+
+  it('never oversells when tills race for the last portions', async () => {
+    const lastTag = randomUUID().slice(0, 8);
+    const scarce = await prisma.ingredient.create({
+      data: { sku: `SCARCE-${lastTag}`, name: `Scarce Mozzarella ${lastTag}`, unit: 'KG', costPerUnit: '5.00' },
+    });
+    await prisma.ingredientStock.create({
+      data: { ingredientId: scarce.id, branchId, currentStock: '0.500', minStock: '0.300' },
+    });
+    // An earlier LOW alert must be closed once the ingredient runs out.
+    await prisma.stockAlert.create({
+      data: { ingredientId: scarce.id, branchId, type: 'LOW', currentStock: '0.300', threshold: '0.300' },
+    });
+    const category = await prisma.category.create({ data: { name: `Scarce ${lastTag}` } });
+    const item = await prisma.menuItem.create({
+      data: { sku: `SCARCE-${lastTag}`, name: `Scarce Pizza ${lastTag}`, categoryId: category.id, basePrice: '90.00', costPrice: '20.00' },
+    });
+    await prisma.recipe.create({
+      data: { menuItemId: item.id, isActive: true, items: { create: [{ ingredientId: scarce.id, quantity: 0.1 }] } },
+    });
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 12 }, (_, index) =>
+        orders.createOrder(
+          {
+            type: 'TAKEAWAY',
+            payLater: false,
+            isCod: false,
+            items: [{ menuItemId: item.id, quantity: 1, toppingIds: [] }],
+            payments: [{ method: 'CASH', amount: '1000.00' }],
+          },
+          actor,
+          { branchId, terminalId: `TST-RACE-${index}` },
+        ),
+      ),
+    );
+    const sold = results.filter((result) => result.status === 'fulfilled');
+    const refused = results.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason as { code?: string }] : [],
+    );
+    expect(sold).toHaveLength(5);
+    expect(refused.map((reason) => reason.code)).toEqual(Array(7).fill('INSUFFICIENT_STOCK'));
+
+    const row = await prisma.ingredientStock.findUniqueOrThrow({
+      where: { ingredientId_branchId: { ingredientId: scarce.id, branchId } },
+    });
+    expect(Number(row.currentStock)).toBeCloseTo(0, 3);
+    const movements = await prisma.inventoryMovement.count({
+      where: { ingredientId: scarce.id, branchId, type: 'SALE_DEDUCTION' },
+    });
+    expect(movements).toBe(5);
+
+    const openAlerts = await prisma.stockAlert.findMany({
+      where: { ingredientId: scarce.id, branchId, status: 'OPEN' },
+      select: { type: true },
+    });
+    expect(openAlerts).toEqual([{ type: 'OUT' }]);
+  });
 });

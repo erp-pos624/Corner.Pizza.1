@@ -12,6 +12,8 @@ export const settingsUpdateSchema = z
     addressAr: z.string().trim().max(300).nullable().optional(),
     phone: z.string().trim().max(30).nullable().optional(),
     email: z.string().trim().max(160).nullable().optional(),
+    website: z.string().trim().max(160).nullable().optional(),
+    receiptAddress: z.string().trim().max(160).nullable().optional(),
     taxRate: z.coerce.number().min(0).max(100).optional(),
     deliveryFee: moneyString.optional(),
     maxCashierDiscountPct: z.coerce.number().min(0).max(100).optional(),

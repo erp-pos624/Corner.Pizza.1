@@ -39,7 +39,7 @@ export const orderInclude = {
   deliveryDriver: { select: { id: true, fullName: true } },
   deliveryZone: { select: { id: true, name: true } },
   items: {
-    include: { toppings: true, menuItem: { select: { prepMinutes: true } } },
+    include: { toppings: true, menuItem: { select: { prepMinutes: true, categoryId: true } } },
     orderBy: { createdAt: 'asc' },
   },
   payments: { orderBy: { createdAt: 'asc' } },
@@ -371,6 +371,12 @@ export function toOrderDto(order: OrderRow): OrderDto {
   return {
     id: order.id,
     orderNumber: order.orderNumber,
+    shortNumber: order.shortNumber ?? null,
+    offlineCapturedAt: order.offlineCapturedAt?.toISOString() ?? null,
+    needsReview: order.needsReview,
+    syncConflicts: Array.isArray(order.syncConflicts)
+      ? (order.syncConflicts as unknown as OrderDto['syncConflicts'])
+      : [],
     type: order.type,
     channel: order.channel,
     status: toApiStatus(order.status),
@@ -411,6 +417,7 @@ export function toOrderDto(order: OrderRow): OrderDto {
     items: order.items.map((item) => ({
       id: item.id,
       menuItemId: item.menuItemId,
+      categoryId: item.menuItem.categoryId,
       name: pickLocalized(language, item.menuItemName, item.menuItemNameAr),
       nameEn: item.menuItemName,
       nameAr: item.menuItemNameAr,
@@ -497,6 +504,7 @@ export function toKitchenOrderDto(order: KitchenOrderRow): KitchenOrderDto {
   return {
     id: order.id,
     orderNumber: order.orderNumber,
+    shortNumber: order.shortNumber ?? null,
     type: order.type,
     channel: order.channel,
     status: toApiStatus(order.status),
@@ -535,6 +543,8 @@ export function toSettingsDto(settings: RestaurantSettings): SettingsDto {
     addressAr: settings.addressAr,
     phone: settings.phone,
     email: settings.email,
+    website: settings.website,
+    receiptAddress: settings.receiptAddress,
     taxRate: money(settings.taxRate),
     deliveryFee: money(settings.deliveryFee),
     maxCashierDiscountPct: money(settings.maxCashierDiscountPct),

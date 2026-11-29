@@ -27,6 +27,7 @@ import {
   orderChannelLabel,
   orderStatusLabel,
   orderTypeLabel,
+  displayOrderNumber,
 } from '../lib/format';
 import { useAuthStore } from '../store/auth';
 
@@ -53,13 +54,14 @@ export function OrdersPage(): ReactElement {
   const [to, setTo] = useState('');
   const [cashierId, setCashierId] = useState('');
   const [today, setToday] = useState(false);
+  const [needsReview, setNeedsReview] = useState(false);
   const [selected, setSelected] = useState<OrderDto | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const debouncedSearch = useDebounced(search);
 
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch, status, type, channel, from, to, cashierId, today]);
+  }, [debouncedSearch, status, type, channel, from, to, cashierId, today, needsReview]);
 
   const users = useQuery({
     queryKey: ['users', 'filter-options'],
@@ -75,7 +77,7 @@ export function OrdersPage(): ReactElement {
     queryKey: [
       'orders',
       'list',
-      { page, debouncedSearch, status, type, channel, from, to, cashierId, today },
+      { page, debouncedSearch, status, type, channel, from, to, cashierId, today, needsReview },
     ],
     queryFn: () =>
       api.orders.list({
@@ -89,6 +91,7 @@ export function OrdersPage(): ReactElement {
         to: to || undefined,
         cashierId: cashierId || undefined,
         today: today || undefined,
+        needsReview: needsReview || undefined,
       }),
     placeholderData: (previous) => previous,
     /* Website orders arrive without a cashier action, so the list keeps
@@ -105,6 +108,7 @@ export function OrdersPage(): ReactElement {
     setTo('');
     setCashierId('');
     setToday(false);
+    setNeedsReview(false);
   };
 
   const activeFilters =
@@ -115,7 +119,8 @@ export function OrdersPage(): ReactElement {
     Boolean(from) ||
     Boolean(to) ||
     Boolean(cashierId) ||
-    today;
+    today ||
+    needsReview;
 
   const orderSkeletonColumns: SkeletonColumn[] = [
     { kind: 'double', label: t('orders.list.columns.order') },
@@ -223,6 +228,16 @@ export function OrdersPage(): ReactElement {
             {t('orders.list.today')}
           </Button>
 
+          {isAdmin ? (
+            <Button
+              variant={needsReview ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setNeedsReview((current) => !current)}
+            >
+              {t('orders.list.needsReview')}
+            </Button>
+          ) : null}
+
           {activeFilters ? (
             <Button variant="ghost" size="sm" onClick={reset}>
               <RotateCcw className="h-3.5 w-3.5" />
@@ -318,8 +333,9 @@ export function OrdersPage(): ReactElement {
                     }}
                   >
                     <td className="px-3 py-2.5">
-                      <p className="numeric font-semibold">{order.orderNumber}</p>
+                      <p className="numeric font-semibold">{displayOrderNumber(order)}</p>
                       <p className="text-[11px] text-muted-foreground">
+                        {order.shortNumber != null ? `${order.orderNumber} · ` : ''}
                         {order.invoice?.invoiceNumber ?? t('orders.list.noInvoice')}
                       </p>
                     </td>
@@ -339,6 +355,17 @@ export function OrdersPage(): ReactElement {
                         <span>{orderTypeLabel(order.type)}</span>
                         {order.channel !== 'POS' ? (
                           <OnlineTag label={orderChannelLabel(order.channel)} />
+                        ) : null}
+                        {order.offlineCapturedAt ? (
+                          <span
+                            className={
+                              order.needsReview
+                                ? 'rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-900'
+                                : 'rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground'
+                            }
+                          >
+                            {order.needsReview ? t('orders.list.needsReview') : t('orders.list.offline')}
+                          </span>
                         ) : null}
                       </div>
                     </td>

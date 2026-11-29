@@ -452,7 +452,8 @@
 
 .receipt-sheet {
   width: 72mm;
-  padding: 4mm 3mm;
+  /* 1mm top: thermal printers already start below the cutter; this only keeps the logo edge clear. */
+  padding: 1mm 3mm 4mm;
   font-family: 'Consolas', 'Courier New', monospace;
   font-size: 10.5px;
   line-height: 1.4;
@@ -461,7 +462,7 @@
 /* 58mm roll: printable width is 48mm, so type and spacing step down. */
 .receipt-sheet--58 {
   width: 48mm;
-  padding: 3mm 1.5mm;
+  padding: 1mm 1.5mm 3mm;
   font-size: 9px;
   line-height: 1.35;
 }
@@ -561,6 +562,36 @@
 
   .no-print {
     display: none !important;
+  }
+
+  /*
+   * Isolated print (lib/print-dialog.ts): everything that is not the active
+   * document, inside it, or one of its ancestors leaves the layout, so hidden
+   * screens can no longer add blank pages. Ancestors lose the sizing, scroll
+   * and positioning of dialogs and panels so the document starts at the top.
+   */
+  html.print-isolated body *:not(:has([data-print-active])):not([data-print-active]):not([data-print-active] *) {
+    display: none !important;
+  }
+
+  html.print-isolated body *:has([data-print-active]) {
+    position: static !important;
+    inset: auto !important;
+    transform: none !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: none !important;
+  }
+
+  html.print-isolated [data-print-active] {
+    position: static !important;
   }
 
   .kitchen-sheet,

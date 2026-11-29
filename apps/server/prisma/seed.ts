@@ -376,6 +376,8 @@ async function main(): Promise<void> {
       addressAr: '١٢ كورنيش النيل، الزمالك، القاهرة',
       phone: '+20 2 2735 9010',
       email: 'hello@eatcornerpizza.com',
+      website: 'eatcornerpizza.com',
+      receiptAddress: 'EASTERN COURT, REHAB 2',
       taxRate: '14.00',
       deliveryFee: '25.00',
       maxCashierDiscountPct: '20.00',

@@ -84,6 +84,15 @@ export function OrderDetailDialog({
       toast.error(error instanceof Error ? error.message : t('orders.detail.updateFailed')),
   });
 
+  const reviewMutation = useMutation({
+    mutationFn: () => api.orders.markReviewed(order!.id),
+    onSuccess: (updated) => {
+      toast.success(t('orders.offline.reviewedToast'));
+      refresh(updated);
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : String(error)),
+  });
+
   const cancelMutation = useMutation({
     mutationFn: (cancelReason: string) => api.orders.cancel(order!.id, cancelReason),
     onSuccess: (updated) => {
@@ -113,7 +122,11 @@ export function OrderDetailDialog({
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent
-          title={order.orderNumber}
+          title={
+            order.shortNumber != null
+              ? `#${order.shortNumber} · ${order.orderNumber}`
+              : order.orderNumber
+          }
           description={`${orderTypeLabel(order.type)}${order.tableNumber ? ` · ${t('orders.payment.table', { number: order.tableNumber })}` : ''} · ${formatDateTime(order.createdAt)}`}
           className="max-w-3xl"
         >
@@ -124,6 +137,44 @@ export function OrderDetailDialog({
               {t('orders.detail.cashier', { name: order.cashierName })}
             </span>
           </div>
+
+          {order.offlineCapturedAt ? (
+            <div
+              className={cn(
+                'rounded-lg border p-3 text-sm',
+                order.needsReview ? 'border-amber-300 bg-amber-50 text-amber-950' : 'border-border bg-muted/30',
+              )}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-semibold">
+                  {t('orders.offline.title', { date: formatDateTime(order.offlineCapturedAt) })}
+                </p>
+                {order.needsReview && canCancel ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="ms-auto"
+                    disabled={reviewMutation.isPending}
+                    onClick={() => reviewMutation.mutate()}
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {t('orders.offline.markReviewed')}
+                  </Button>
+                ) : null}
+              </div>
+              {order.syncConflicts.length > 0 ? (
+                <ul className="mt-2 list-disc space-y-1 ps-5 text-xs">
+                  {order.syncConflicts.map((conflict, index) => (
+                    <li key={index} className={conflict.review ? 'font-semibold' : 'text-muted-foreground'}>
+                      {conflict.message}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-xs text-muted-foreground">{t('orders.offline.clean')}</p>
+              )}
+            </div>
+          ) : null}
 
           {order.status !== 'cancelled' ? <OrderProgress status={order.status} /> : null}
 

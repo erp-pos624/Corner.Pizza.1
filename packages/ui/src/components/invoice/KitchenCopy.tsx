@@ -1,7 +1,13 @@
 import type { ReactElement } from 'react';
 import type { OrderDto, SettingsDto } from '@posshope/shared';
 import cornerLogo from '../../assets/corner-logo.svg';
-import { formatDateTime, formatNumber, formatTime, orderTypeLabel } from '../../lib/format';
+import {
+  displayOrderNumber,
+  formatDateTime,
+  formatNumber,
+  formatTime,
+  orderTypeLabel,
+} from '../../lib/format';
 import { estimatePrepMinutes, estimatedReadyAt } from '../../lib/order-prep';
 import type { ThermalPaper } from '../../lib/receipt-paper';
 import { useI18n } from '../../i18n';
@@ -85,7 +91,7 @@ export function KitchenCopy({
 
         <div style={{ textAlign: 'end' }}>
           <p style={{ margin: 0, fontSize: '26px', fontWeight: 800, letterSpacing: '0.02em' }}>
-            {order.orderNumber}
+            #{displayOrderNumber(order)}
           </p>
           <p style={{ margin: '2mm 0 0', fontSize: '11px', color: '#374151' }}>
             {t('invoices.document.orderReceived')}: {formatTime(order.createdAt)}
@@ -165,7 +171,8 @@ export function KitchenCopy({
               </p>
               {item.toppings.length > 0 ? (
                 <p style={{ margin: '1mm 0 0', fontSize: '12px', color: '#374151' }}>
-                  + {item.toppings.map((topping) => topping.name).join(', ')}
+                  + {t('invoices.receipt.extra')}:{' '}
+                  {item.toppings.map((topping) => topping.name).join(', ')}
                 </p>
               ) : null}
               {item.specialInstructions ? (

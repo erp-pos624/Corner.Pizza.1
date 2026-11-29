@@ -5,6 +5,7 @@ import type { OrderDto } from '@posshope/shared';
 import { api } from '../../lib/api';
 import { formatMoney } from '../../lib/format';
 import { resolveThermalPaper, saveThermalPaper, type ThermalPaper } from '../../lib/receipt-paper';
+import { printElement } from '../../lib/print-dialog';
 import { useI18n } from '../../i18n';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
@@ -43,6 +44,7 @@ export function InvoiceViewer({
   const [printing, setPrinting] = useState(false);
   const [saving, setSaving] = useState(false);
   const sheetRef = useRef<HTMLDivElement>(null);
+  const printAreaRef = useRef<HTMLDivElement>(null);
   const { t } = useI18n();
   const kitchenFormat: InvoiceFormat =
     format === 'thermal' || kitchenPaper === 'thermal' ? 'thermal' : 'a4';
@@ -72,7 +74,10 @@ export function InvoiceViewer({
   const print = async (): Promise<void> => {
     setPrinting(true);
     try {
-      const result = await api.print();
+      // Thermal: one receipt-length page. A4 keeps its own @page size.
+      const result = await printElement(printAreaRef.current, {
+        paperWidthMm: format === 'thermal' ? Number(paper) : undefined,
+      });
       if (!result.ok && !result.cancelled) {
         toast.error(result.error, t('invoices.viewer.printingFailed'));
       }
@@ -96,7 +101,7 @@ export function InvoiceViewer({
       );
       await html2pdf()
         .set({
-          margin: thermal ? [2, width === 58 ? 5 : 4, 2, width === 58 ? 5 : 4] : 0,
+          margin: thermal ? [0, width === 58 ? 5 : 4, 2, width === 58 ? 5 : 4] : 0,
           filename: `${invoiceNumber ?? order.orderNumber}.pdf`,
           image: { type: 'jpeg', quality: 0.98 },
           html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
@@ -294,7 +299,7 @@ export function InvoiceViewer({
               {t('invoices.viewer.settingsFailed')} {settings.error instanceof Error ? settings.error.message : ''}
             </p>
           ) : order && settings.data ? (
-            <div className="print-area mx-auto w-fit">
+            <div ref={printAreaRef} className="print-area mx-auto w-fit">
               <div ref={sheetRef} className="mx-auto w-fit">
                 <InvoiceDocument
                   order={order}

@@ -9,6 +9,7 @@ import {
   orderTypeLabel,
   paymentMethodLabel,
   paymentSummaryLabel,
+  displayOrderNumber,
 } from '../../lib/format';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
@@ -86,7 +87,7 @@ export function PaymentSuccessDialog({
                 <div className="min-w-0">
                   <p className="th-label">{t('orders.payment.order')}</p>
                   <p className="numeric mt-1.5 truncate font-mono text-[15px] font-semibold tracking-[0.12em] text-foreground">
-                    {order.orderNumber}
+                    {displayOrderNumber(order)}
                   </p>
                 </div>
                 <div className="shrink-0 text-end">

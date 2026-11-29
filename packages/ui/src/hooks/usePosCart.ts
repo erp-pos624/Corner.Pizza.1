@@ -16,7 +16,7 @@ import {
 import { toast } from '../components/ui/toast';
 import type { GeoPoint } from '../components/map/LeafletMap';
 import { useI18n } from '../i18n';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { ALL_BRANCHES } from '../lib/branch-scope';
 import { previewDeliveryZone } from '../lib/delivery-zones';
 import { formatDecimal, formatMoney } from '../lib/format';
@@ -34,6 +34,8 @@ import { useAuthStore } from '../store/auth';
 import { useBranchScopeStore } from '../store/branch';
 import { createIdempotencyKey } from '../lib/utils';
 import { readDeviceConfig } from '../lib/device';
+import { getBridge, hasBridge } from '../lib/bridge';
+import { buildOfflineOrder, isNetworkError, offlineBlock } from '../lib/offline-order';
 
 interface UsePosCartOptions {
   items: MenuItemDto[];
@@ -55,6 +57,8 @@ export function usePosCart({
 }: UsePosCartOptions) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
+  /** The menu; `items` inside checkout means the order lines. */
+  const menuItems = items;
   const checkoutKeyRef = useRef<{ signature: string; key: string } | null>(null);
   const authUser = useAuthStore((state) => state.user);
   const scope = useBranchScopeStore((state) => state.scope);
@@ -300,7 +304,7 @@ export function usePosCart({
   const leaveTab = (): void => setTab(null);
 
   const createOrder = useMutation({
-    mutationFn: () => {
+    mutationFn: async (): Promise<OrderDto> => {
       const items = cart.map((line) => ({
         menuItemId: line.menuItemId,
         sizeId: line.sizeId,
@@ -340,7 +344,48 @@ export function usePosCart({
       const idempotencyKey =
         pending?.signature === signature ? pending.key : createIdempotencyKey();
       checkoutKeyRef.current = { signature, key: idempotencyKey };
-      return api.orders.create({ ...body, idempotencyKey });
+      try {
+        return await api.orders.create({ ...body, idempotencyKey });
+      } catch (error) {
+        // No connection: the desktop till saves cash orders in its outbox and
+        // syncs them later. The same idempotency key travels with the order,
+        // so if this request did reach the server, the sync returns it as is.
+        const outbox = hasBridge() ? getBridge().outbox : undefined;
+        if (!outbox || !isNetworkError(error) || !authUser) throw error;
+        const block = offlineBlock({ ...body, idempotencyKey }, false);
+        if (block) throw new Error(t(block));
+        const shortNumber = await outbox.takeNumber();
+        if (shortNumber === null) throw new Error(t('pos.offline.noNumbers'));
+        const { body: offlineBody, order } = buildOfflineOrder({
+          body,
+          idempotencyKey,
+          cart,
+          categoryOf: (menuItemId) =>
+            menuItems.find((item) => item.id === menuItemId)?.categoryId ?? null,
+          totals: {
+            subtotalMinor,
+            discountMinor,
+            taxMinor,
+            includedTaxMinor,
+            totalMinor,
+          },
+          discountLabel: selectedDiscount?.name ?? null,
+          cashier: { id: authUser.id, name: authUser.fullName },
+          branchId: sellingBranchId,
+          shortNumber,
+          capturedAt: new Date(),
+        });
+        const saved = await outbox.enqueue({
+          idempotencyKey,
+          shortNumber,
+          body: offlineBody,
+          total: order.total,
+          cashierName: authUser.fullName,
+        });
+        if (!saved.ok) throw new Error(saved.error);
+        toast.info(t('pos.offline.saved', { number: shortNumber }), t('pos.offline.savedTitle'));
+        return order;
+      }
     },
     onSuccess: (order) => {
       checkoutKeyRef.current = null;
@@ -364,7 +409,10 @@ export function usePosCart({
         setIsCod(false);
         setDeliveryPointState(null);
       }
-      void queryClient.invalidateQueries({ queryKey: ['pos', 'catalog'] });
+      // The menu is not reloaded after every sale (a large payload that
+      // re-rendered the whole register as the success dialog opened). It is
+      // marked stale and refreshes on its timer, or at once on a stock error.
+      void queryClient.invalidateQueries({ queryKey: ['pos', 'catalog'], refetchType: 'none' });
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
       void queryClient.invalidateQueries({ queryKey: ['invoices'] });
       void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
@@ -376,6 +424,9 @@ export function usePosCart({
       void queryClient.invalidateQueries({ queryKey: ['kitchen'] });
     },
     onError: (error) => {
+      if (error instanceof ApiError && error.code === 'INSUFFICIENT_STOCK') {
+        void queryClient.invalidateQueries({ queryKey: ['pos', 'catalog'] });
+      }
       toast.error(error instanceof Error ? error.message : t('pos.errors.createFailed'));
     },
   });

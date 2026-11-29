@@ -29,6 +29,15 @@ export const IPC = {
   printersPrintHtml: 'printers:print-html',
   /** Renderer -> main: raw ESC/POS to a LAN printer. */
   printersPrintRaw: 'printers:print-raw',
+  /** Offline order queue (see main/outbox.ts). */
+  outboxTakeNumber: 'outbox:take-number',
+  outboxEnqueue: 'outbox:enqueue',
+  outboxList: 'outbox:list',
+  outboxStatus: 'outbox:status',
+  outboxSyncNow: 'outbox:sync-now',
+  outboxRetry: 'outbox:retry',
+  /** Main -> renderer push whenever the queue changes. */
+  outboxChanged: 'outbox:changed',
 } as const;
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC];
@@ -44,6 +53,9 @@ export type {
   LocalPrinterInfo,
   LoginPayload,
   LoginResult,
+  OutboxEnqueueInput,
+  OutboxEntrySummary,
+  OutboxStatus,
   PrintOptions,
   PrintResult,
   RawPrintJob,

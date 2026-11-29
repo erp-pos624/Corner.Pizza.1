@@ -22,7 +22,23 @@ import type {
 const MAX_HTML_BYTES = 2_000_000;
 const MAX_RAW_BYTES = 512_000;
 
+/** Installed printer names, refreshed at most every 30 s (parallel jobs share one lookup). */
+const INSTALLED_TTL_MS = 30_000;
+let installedCache: { at: number; names: Promise<Set<string>> } | null = null;
+
+function installedNames(contents: WebContents): Promise<Set<string>> {
+  const now = Date.now();
+  if (installedCache && now - installedCache.at < INSTALLED_TTL_MS) return installedCache.names;
+  const names = contents
+    .getPrintersAsync()
+    .then((printers) => new Set(printers.map((printer) => printer.name)))
+    .catch(() => new Set<string>());
+  installedCache = { at: now, names };
+  return names;
+}
+
 export async function listPrinters(contents: WebContents): Promise<LocalPrinterInfo[]> {
+  installedCache = null; // the dashboard is asking: always fresh
   const printers = await contents.getPrintersAsync();
   return printers.map((printer) => ({
     name: printer.name,
@@ -41,11 +57,8 @@ export async function printHtml(contents: WebContents, job: HtmlPrintJob): Promi
   }
   const width = job.paperWidthMm === 58 ? 58 : 80;
   const copies = Math.min(Math.max(Math.trunc(job.copies ?? 1), 1), 5);
-  if (job.deviceName) {
-    const installed = await contents.getPrintersAsync();
-    if (!installed.some((printer) => printer.name === job.deviceName)) {
-      return failure(`Printer "${job.deviceName}" is not installed on this computer`);
-    }
+  if (job.deviceName && !(await installedNames(contents)).has(job.deviceName)) {
+    return failure(`Printer "${job.deviceName}" is not installed on this computer`);
   }
 
   const window = new BrowserWindow({
@@ -66,11 +79,17 @@ export async function printHtml(contents: WebContents, job: HtmlPrintJob): Promi
 
   try {
     await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(job.html)}`);
+    // Measure the body, not the document: the document is never shorter than
+    // this hidden 800px window, which turned every short receipt into a page
+    // over 21cm long (blank paper, and extra pages on some drivers).
     const heightPx = Number(
-      await window.webContents.executeJavaScript('document.documentElement.scrollHeight', true),
+      await window.webContents.executeJavaScript(
+        'Math.ceil(document.body.getBoundingClientRect().height)',
+        true,
+      ),
     );
     // Page height follows the content so a thermal roll is not fed blank paper.
-    const heightMicrons = Math.max(Math.ceil(((heightPx || 600) * 25.4 * 1000) / 96) + 4000, 50_000);
+    const heightMicrons = Math.max(Math.ceil(((heightPx || 600) * 25.4 * 1000) / 96) + 2000, 30_000);
     return await new Promise<PrintResult>((resolve) => {
       window.webContents.print(
         {
