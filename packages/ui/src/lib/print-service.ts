@@ -10,7 +10,9 @@
  */
 import type {
   KitchenOrderDto,
+  LocalPrinterInfo,
   OrderDto,
+  PrintLogEntry,
   PrinterDto,
   PrinterRole,
   SettingsDto,
@@ -275,6 +277,13 @@ export interface DispatchResult {
   failed: Array<{ printer: string; error: string }>;
   /** Printers this computer cannot reach (e.g. a Windows printer installed elsewhere). */
   skipped: Array<{ printer: string; reason: string }>;
+  /** Printers that took the job but report a problem (offline, out of paper...). */
+  warnings: Array<{ printer: string; warning: string }>;
+  /**
+   * Kitchen jobs: order lines no active kitchen printer covers (their category
+   * is not assigned to any station), so they would never reach the kitchen.
+   */
+  unrouted: string[];
   /** True when no configured printer could take the job. */
   noRoute: boolean;
 }
@@ -320,7 +329,7 @@ export function printHtmlWithDialog(html: string, paperWidthMm?: number): Promis
 }
 
 type SendOutcome =
-  | { ok: true }
+  | { ok: true; warning?: string }
   | { ok: false; error: string }
   | { ok: false; skipped: string };
 
@@ -352,7 +361,8 @@ async function sendToPrinter(
     silent: true,
     copies: printer.copies,
   });
-  return result.ok ? { ok: true } : { ok: false, error: result.error };
+  if (!result.ok) return { ok: false, error: result.error };
+  return result.warning ? { ok: true, warning: result.warning } : { ok: true };
 }
 
 /** Windows printers on this computer, matched by name regardless of letter case. */
@@ -401,6 +411,27 @@ export function printersForJob(
   });
 }
 
+/**
+ * Lines of a kitchen order that no active kitchen printer would print: no
+ * "all items" printer takes the order and the line's category is not assigned
+ * to any category printer.
+ */
+export function unroutedKitchenLines(
+  printers: readonly PrinterDto[],
+  order: PrintableOrder,
+): PrintableOrder['lines'] {
+  const stations = printers.filter(
+    (printer) =>
+      printer.isActive &&
+      ROLES_FOR_JOB.KITCHEN.includes(printer.role) &&
+      (printer.channels.length === 0 || printer.channels.includes(order.channel)),
+  );
+  if (stations.length === 0) return [];
+  if (stations.some((printer) => printer.role === 'KITCHEN_ALL')) return [];
+  const covered = new Set(stations.flatMap((printer) => printer.categoryIds));
+  return order.lines.filter((line) => !line.categoryId || !covered.has(line.categoryId));
+}
+
 export interface PrintJob {
   job: PrintJobKind;
   order?: PrintableOrder;
@@ -423,10 +454,12 @@ function claimJob(key: string): boolean {
 }
 
 /**
- * Sends every job to every matching printer at the same time. Each printer
- * gets blocks built from its own saved template and, for category printers,
- * only its own categories' lines; a slow or failing printer never holds up
- * the others. Printer settings are only read, never changed.
+ * Sends every job to every matching printer. Each printer gets blocks built
+ * from its own saved template and, for category printers, only its own
+ * categories' lines. Jobs are handed to the desktop app in order (kitchen
+ * first, then the receipt); it prints Windows jobs strictly one after another,
+ * because simultaneous silent prints dropped all but the last ticket.
+ * Printer settings are only read, never changed.
  */
 export async function dispatchJobs(params: {
   jobs: readonly PrintJob[];
@@ -440,8 +473,18 @@ export async function dispatchJobs(params: {
   const tasks: Array<{ job: PrintJobKind; printer: PrinterDto; blocks: ReceiptBlock[] }> = [];
 
   for (const { job, order, shift } of jobs) {
-    const result: DispatchResult = { sent: [], failed: [], skipped: [], noRoute: false };
+    const result: DispatchResult = {
+      sent: [],
+      failed: [],
+      skipped: [],
+      warnings: [],
+      unrouted: [],
+      noRoute: false,
+    };
     results.set(job, result);
+    if (job === 'KITCHEN' && order) {
+      result.unrouted = unroutedKitchenLines(printers, order).map((line) => line.name);
+    }
     for (const printer of printersForJob(job, printers, order ?? null)) {
       const blocks =
         job === 'SHIFT_Z_REPORT'
@@ -473,6 +516,7 @@ export async function dispatchJobs(params: {
         result.failed.push({ printer: printer.name, error });
       } else if (outcome.value.ok) {
         result.sent.push(printer.name);
+        if (outcome.value.warning) result.warnings.push({ printer: printer.name, warning: outcome.value.warning });
       } else if ('skipped' in outcome.value) {
         result.skipped.push({ printer: printer.name, reason: outcome.value.skipped });
       } else {
@@ -543,6 +587,28 @@ export async function listLocalPrinters(): Promise<string[]> {
   if (!bridge) return [];
   try {
     return (await bridge.listPrinters()).map((printer) => printer.name);
+  } catch {
+    return [];
+  }
+}
+
+/** Windows printers on this computer with any problem Windows reports. */
+export async function localPrinterDetails(): Promise<LocalPrinterInfo[]> {
+  const bridge = printingBridge();
+  if (!bridge) return [];
+  try {
+    return await bridge.listPrinters();
+  } catch {
+    return [];
+  }
+}
+
+/** Recent print jobs on this computer, newest first (empty in the browser). */
+export async function recentPrintJobs(): Promise<PrintLogEntry[]> {
+  const bridge = printingBridge();
+  if (!bridge?.recentJobs) return [];
+  try {
+    return await bridge.recentJobs();
   } catch {
     return [];
   }

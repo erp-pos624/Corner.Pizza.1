@@ -64,11 +64,28 @@ export function useStationPrinting(options: {
         toast.error(failure.error, t('printing.failedTitle', { printer: failure.printer }));
       }
       const now = Date.now();
-      for (const skip of result.skipped) {
-        const key = `${skip.printer}|${skip.reason}`;
-        if (now - (skipNotices.get(key) ?? 0) < SKIP_NOTICE_MS) continue;
+      const once = (key: string): boolean => {
+        if (now - (skipNotices.get(key) ?? 0) < SKIP_NOTICE_MS) return false;
         skipNotices.set(key, now);
+        return true;
+      };
+      for (const skip of result.skipped) {
+        if (!once(`skip|${skip.printer}|${skip.reason}`)) continue;
         toast.error(skip.reason, t('printing.failedTitle', { printer: skip.printer }));
+      }
+      // Offline, paused or out of paper: Windows holds the ticket until it is fixed.
+      for (const warning of result.warnings) {
+        if (!once(`warn|${warning.printer}|${warning.warning}`)) continue;
+        toast.error(warning.warning, t('printing.warningTitle', { printer: warning.printer }));
+      }
+      if (result.unrouted.length > 0) {
+        const items = [...new Set(result.unrouted)].sort();
+        if (once(`unrouted|${items.join('|')}`)) {
+          toast.error(
+            t('printing.unrouted', { items: items.join(', ') }),
+            t('printing.unroutedTitle'),
+          );
+        }
       }
     },
     [t],

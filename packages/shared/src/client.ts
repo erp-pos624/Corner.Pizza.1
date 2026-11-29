@@ -119,13 +119,32 @@ export interface PrintOptions {
   pageSize?: { widthMm: number; heightMm: number };
 }
 
-export type PrintResult = { ok: true } | { ok: false; cancelled: boolean; error: string };
+export type PrintResult =
+  /** `warning`: the job was handed to Windows but the printer reports a problem (e.g. offline). */
+  { ok: true; warning?: string } | { ok: false; cancelled: boolean; error: string };
+
+/** One print job on this computer, newest first in `recentJobs()`. */
+export interface PrintLogEntry {
+  at: string;
+  /** Windows printer name, or host:port for a network printer. */
+  target: string;
+  kind: 'windows' | 'network';
+  ok: boolean;
+  error: string | null;
+  warning: string | null;
+  /** Time spent waiting behind earlier jobs. */
+  waitedMs: number;
+  /** Time the job itself took. */
+  ranMs: number;
+}
 
 /** A printer installed on this computer (Windows spooler). */
 export interface LocalPrinterInfo {
   name: string;
   displayName: string;
   isDefault: boolean;
+  /** What Windows reports is wrong with the printer (e.g. "is offline"), if anything. */
+  problem?: string | null;
 }
 
 export interface HtmlPrintJob {
@@ -152,6 +171,8 @@ export interface PrintingBridge {
   listPrinters(): Promise<LocalPrinterInfo[]>;
   printHtml(job: HtmlPrintJob): Promise<PrintResult>;
   printRaw(job: RawPrintJob): Promise<PrintResult>;
+  /** Recent print jobs on this computer, newest first (desktop 0.2.1+). */
+  recentJobs?(): Promise<PrintLogEntry[]>;
 }
 
 /** A cash order the till took offline, waiting to be sent to the server. */

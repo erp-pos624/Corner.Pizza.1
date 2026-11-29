@@ -1,6 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import type { CategoryDto, MenuItemDto, OrderDto, ToppingDto } from '@posshope/shared';
+import {
+  kindAcceptsToppings,
+  type CategoryDto,
+  type MenuItemDto,
+  type OrderDto,
+  type ToppingDto,
+} from '@posshope/shared';
 import { InvoiceViewer } from '../components/invoice/InvoiceViewer';
 import { KitchenTicket } from '../components/invoice/KitchenTicket';
 import { resolveThermalPaper } from '../lib/receipt-paper';
@@ -105,7 +111,12 @@ export function PosPage({ onNavigate }: { onNavigate: (page: PageKey) => void })
   }, [categories, items]);
 
   const selectedSize = selected?.sizes.find((size) => size.id === sizeId) ?? null;
-  const selectedToppings = toppings.filter((topping) => toppingIds.includes(topping.id));
+  // Toppings are offered on pizzas only (see kindAcceptsToppings).
+  const itemToppings = useMemo(
+    () => (selected && kindAcceptsToppings(selected.kind) ? toppings : []),
+    [selected, toppings],
+  );
+  const selectedToppings = itemToppings.filter((topping) => toppingIds.includes(topping.id));
   const customizeUnit = selected
     ? (selected.hasSizes ? Number(selectedSize?.price ?? 0) : Number(selected.basePrice)) +
       selectedToppings.reduce((sum, topping) => sum + Number(topping.price), 0)
@@ -326,7 +337,7 @@ export function PosPage({ onNavigate }: { onNavigate: (page: PageKey) => void })
         items={items}
         selected={selected}
         editing={Boolean(editingKey)}
-        toppings={toppings}
+        toppings={itemToppings}
         sizeId={sizeId}
         onSizeChange={setSizeId}
         toppingIds={toppingIds}

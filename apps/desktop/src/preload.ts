@@ -12,6 +12,7 @@ import type {
   OutboxEntrySummary,
   OutboxStatus,
   PosshopeBridge,
+  PrintLogEntry,
   PrintOptions,
   PrintResult,
   RawPrintJob,
@@ -56,6 +57,8 @@ const bridge: PosshopeBridge = {
       ipcRenderer.invoke(IPC.printersPrintHtml, job) as Promise<PrintResult>,
     printRaw: (job: RawPrintJob): Promise<PrintResult> =>
       ipcRenderer.invoke(IPC.printersPrintRaw, job) as Promise<PrintResult>,
+    recentJobs: (): Promise<PrintLogEntry[]> =>
+      ipcRenderer.invoke(IPC.printersRecentJobs) as Promise<PrintLogEntry[]>,
   },
   outbox: {
     takeNumber: (): Promise<number | null> => ipcRenderer.invoke(IPC.outboxTakeNumber),

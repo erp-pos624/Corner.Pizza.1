@@ -117,6 +117,7 @@ const ARABIC_PATTERNS: ReadonlyArray<[RegExp, (match: RegExpMatchArray) => strin
   ],
   [/^(.+) is not sold by size$/, (m) => `${m[1]} لا يُباع بالمقاس`],
   [/^Choose a size for (.+)$/, (m) => `اختر مقاسًا لـ ${m[1]}`],
+  [/^Toppings can only be added to pizzas, not (.+)$/, (m) => `الإضافات متاحة للبيتزا فقط، وليس لـ ${m[1]}`],
   [/^Reports cover at most (\d+) days$/, (m) => `تغطي التقارير ${m[1]} يومًا كحد أقصى`],
   [/^Insufficient stock for (.+)$/, (m) => `المخزون غير كافٍ لـ: ${m[1]}`],
   [/^That size is not available for (.+)$/, (m) => `هذا المقاس غير متاح لـ ${m[1]}`],

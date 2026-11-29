@@ -1,5 +1,6 @@
 import {
   DEFAULT_STOREFRONT_CONTENT,
+  kindAcceptsToppings,
   type PublicBranchDto,
   type PublicMenuDto,
   type PublicSettingsDto,
@@ -91,6 +92,8 @@ function syncCartWithMenu(menu: PublicMenuDto): void {
     const item = items.get(line.menuItemId);
     if (!item) return false;
     if (item.hasSizes && !item.sizes.some((size) => size.id === line.sizeId)) return false;
+    // Toppings are sold on pizzas only; such a line would be refused at checkout.
+    if (line.toppingIds.length > 0 && !kindAcceptsToppings(item.kind)) return false;
     return line.toppingIds.every((id) => toppings.has(id));
   });
 

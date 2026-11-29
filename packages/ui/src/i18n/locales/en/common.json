@@ -318,6 +318,9 @@
   },
   "printing": {
     "failedTitle": "Printer \"{printer}\" failed",
-    "noKitchenRoute": "The kitchen ticket was not printed: no kitchen printer on this computer took it. Check Settings → Printers."
+    "noKitchenRoute": "The kitchen ticket was not printed: no kitchen printer on this computer took it. Check Settings → Printers.",
+    "warningTitle": "Printer \"{printer}\" needs attention",
+    "unroutedTitle": "Not sent to the kitchen",
+    "unrouted": "No kitchen printer is set up for: {items}. Assign their category to a station in Settings → Printers."
   }
 }

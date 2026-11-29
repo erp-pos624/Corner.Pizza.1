@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrandIntro } from '@posshope/ui/brand-intro';
 import { useEffect, useRef, type ReactElement } from 'react';
-import { Link, Route, Routes, useNavigate } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { OfflineGuard } from './components/OfflineGuard';
 import { EmptyState } from './components/ui';
@@ -90,7 +90,10 @@ export function StorefrontApp(): ReactElement {
         <Routes>
           <Route element={<Layout />}>
             {/* Public: browsing, cart, checkout and guest tracking need no account. */}
-            <Route index element={<HomePage />} />
+            {/* The website opens straight onto the menu. The marketing page
+                stays reachable at /welcome for the content it shows. */}
+            <Route index element={<Navigate to="/meals" replace />} />
+            <Route path="welcome" element={<HomePage />} />
             <Route path="meals" element={<MealsPage />} />
             <Route path="meals/:id" element={<MealDetailsPage />} />
             <Route path="categories/:slug" element={<MealsPage />} />

@@ -29,6 +29,8 @@ export const IPC = {
   printersPrintHtml: 'printers:print-html',
   /** Renderer -> main: raw ESC/POS to a LAN printer. */
   printersPrintRaw: 'printers:print-raw',
+  /** Renderer -> main: recent print jobs on this computer (diagnostics). */
+  printersRecentJobs: 'printers:recent-jobs',
   /** Offline order queue (see main/outbox.ts). */
   outboxTakeNumber: 'outbox:take-number',
   outboxEnqueue: 'outbox:enqueue',
@@ -56,6 +58,7 @@ export type {
   OutboxEnqueueInput,
   OutboxEntrySummary,
   OutboxStatus,
+  PrintLogEntry,
   PrintOptions,
   PrintResult,
   RawPrintJob,

@@ -80,5 +80,20 @@
     "testSent": "Test page sent",
     "testDialog": "Opened the print dialog for a test page",
     "testFailed": "Test print failed"
+  },
+  "here": {
+    "ready": "Ready on this computer",
+    "notInstalled": "Not installed on this computer",
+    "problem": "Windows: {problem}"
+  },
+  "log": {
+    "title": "Recent print jobs on this computer",
+    "description": "Every ticket this computer sent, newest first. Use it to check whether a missed ticket reached its printer.",
+    "empty": "No print jobs yet since the app started.",
+    "ok": "Printed",
+    "failed": "Failed",
+    "warning": "Waiting",
+    "refresh": "Refresh",
+    "waited": "waited {seconds}s"
   }
 }

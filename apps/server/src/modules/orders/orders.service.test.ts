@@ -58,6 +58,7 @@ function menuItem() {
     id: 'menu-1',
     name: 'Margherita',
     nameAr: null,
+    kind: 'PIZZA',
     imageUrl: null,
     isAvailable: true,
     hasSizes: false,
@@ -133,6 +134,36 @@ describe('createOrder', () => {
     mocks.invoiceFindUnique.mockResolvedValue(null);
     mocks.menuItemFindMany.mockResolvedValue([]);
     mocks.orderFindUniqueOrThrow.mockResolvedValue({ id: 'order-1' });
+  });
+
+  it('refuses toppings on an item that is not a pizza', async () => {
+    mocks.menuItemFindMany.mockResolvedValue([{ ...menuItem(), name: 'Cola', kind: 'DRINK' }]);
+    mocks.toppingFindMany.mockResolvedValue([
+      { id: 'top-1', name: 'Extra Mozzarella', nameAr: null, price: '60.00', isAvailable: true, ingredientId: null, ingredientQuantity: 0, ingredient: null },
+    ]);
+    await expect(
+      createOrder({ ...input, items: [{ menuItemId: 'menu-1', quantity: 1, toppingIds: ['top-1'] }] }, actor),
+    ).rejects.toThrow('Toppings can only be added to pizzas, not Cola');
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it('accepts toppings on a pizza', async () => {
+    mocks.menuItemFindMany.mockResolvedValue([menuItem()]);
+    mocks.toppingFindMany.mockResolvedValue([
+      { id: 'top-1', name: 'Extra Mozzarella', nameAr: null, price: '60.00', isAvailable: true, ingredientId: null, ingredientQuantity: 0, ingredient: null },
+    ]);
+    const reachedWrite = new Error('reached the database write');
+    mocks.transaction.mockRejectedValue(reachedWrite);
+    await expect(
+      createOrder(
+        {
+          ...input,
+          items: [{ menuItemId: 'menu-1', quantity: 1, toppingIds: ['top-1'] }],
+          payments: [{ method: 'CASH', amount: '110.00' }],
+        },
+        actor,
+      ),
+    ).rejects.toBe(reachedWrite);
   });
 
   it('rejects the sale without touching stock when an ingredient is short', async () => {

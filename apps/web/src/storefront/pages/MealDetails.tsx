@@ -1,6 +1,7 @@
 import { Check, ChevronLeft, Clock, ShoppingBag } from 'lucide-react';
 import { useEffect, useState, type ReactElement } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { kindAcceptsToppings } from '@posshope/shared';
 import { MealCard } from '../components/MealCard';
 import { EmptyState, MealImage, Notice, QuantityStepper, cx } from '../components/ui';
 import { useI18n } from '../i18n';
@@ -74,7 +75,9 @@ export function MealDetailsPage(): ReactElement {
   }
 
   const size = item.sizes.find((candidate) => candidate.id === sizeId) ?? null;
-  const toppings = menu.toppings.filter((topping) => toppingIds.includes(topping.id));
+  // Toppings are offered on pizzas only.
+  const offeredToppings = kindAcceptsToppings(item.kind) ? menu.toppings : [];
+  const toppings = offeredToppings.filter((topping) => toppingIds.includes(topping.id));
   // An on-screen estimate from the menu's own prices; the cart re-prices on the server.
   const unit =
     Number(item.hasSizes ? (size?.price ?? 0) : item.basePrice) +
@@ -95,7 +98,7 @@ export function MealDetailsPage(): ReactElement {
     add({
       menuItemId: item.id,
       sizeId: item.hasSizes ? sizeId : null,
-      toppingIds,
+      toppingIds: toppings.map((topping) => topping.id),
       quantity,
       specialInstructions: note,
       name: item.name,
@@ -194,12 +197,12 @@ export function MealDetailsPage(): ReactElement {
             </p>
           )}
 
-          {menu.toppings.length > 0 ? (
+          {offeredToppings.length > 0 ? (
             <fieldset className="mt-9">
               <legend className="text-lg font-semibold">{t('meal.addOnTop')}</legend>
               <p className="mt-1 text-sm text-cream-faint">{t('meal.addOnTopHint')}</p>
               <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                {menu.toppings.map((topping) => {
+                {offeredToppings.map((topping) => {
                   const selected = toppingIds.includes(topping.id);
                   return (
                     <label

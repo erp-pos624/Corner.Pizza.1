@@ -5,7 +5,13 @@ import { join } from 'node:path';
 import { ApiClient } from './main/api-client.js';
 import { SessionStore } from './main/session.js';
 import { Outbox } from './main/outbox.js';
-import { listPrinters, printHtml, printRaw } from './main/printing.js';
+import {
+  configurePrintLog,
+  listPrinters,
+  printHtml,
+  printRaw,
+  recentPrintJobs,
+} from './main/printing.js';
 import type {
   ApiRequestPayload,
   AppInfo,
@@ -372,10 +378,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC.printersPrintRaw, (_event: IpcMainInvokeEvent, job: RawPrintJob) =>
     printRaw(job),
   );
+  ipcMain.handle(IPC.printersRecentJobs, () => recentPrintJobs());
 }
 
 void app.whenReady().then(async () => {
   app.setAppUserModelId('com.cornerpizza.pos');
+  configurePrintLog(join(app.getPath('userData'), 'logs', 'print-log.jsonl'));
   sessionStore = new SessionStore();
   apiClient = new ApiClient(
     sessionStore,
