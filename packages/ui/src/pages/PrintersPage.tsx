@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
+import { Loader2, Pencil, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import {
   FONT_SCALES,
@@ -8,6 +8,7 @@ import {
   defaultTemplateFor,
   type CategoryDto,
   type FontScale,
+  type LocalPrinterInfo,
   type OrderChannel,
   type PaperWidth,
   type PrinterConnection,
@@ -28,7 +29,14 @@ import { toast } from '../components/ui/toast';
 import { useI18n, type TranslationKey } from '../i18n';
 import { api } from '../lib/api';
 import { orderChannelLabel } from '../lib/format';
-import { canPrintSilently, listLocalPrinters, previewHtml, testPrint } from '../lib/print-service';
+import {
+  canPrintSilently,
+  listLocalPrinters,
+  localPrinterDetails,
+  previewHtml,
+  recentPrintJobs,
+  testPrint,
+} from '../lib/print-service';
 
 interface FormState {
   name: string;
@@ -110,6 +118,17 @@ export function PrintersPage(): ReactElement {
   const [testing, setTesting] = useState<string | null>(null);
 
   const printersQuery = useQuery({ queryKey: ['printers'], queryFn: () => api.printers.list() });
+  // Windows printers on this computer and what Windows reports about them.
+  const localQuery = useQuery({
+    queryKey: ['printers', 'local'],
+    queryFn: localPrinterDetails,
+    enabled: canPrintSilently(),
+    refetchInterval: 15_000,
+  });
+  const localByName = useMemo(
+    () => new Map((localQuery.data ?? []).map((info) => [info.name.trim().toLowerCase(), info])),
+    [localQuery.data],
+  );
   const settingsQuery = useQuery({
     queryKey: ['settings'],
     queryFn: () => api.settings.get(),
@@ -208,6 +227,11 @@ export function PrintersPage(): ReactElement {
                       label={printer.isActive ? t('printers.active') : t('printers.inactive')}
                     />
                   </div>
+                  {canPrintSilently() && printer.connection === 'SPOOLER' && localQuery.data ? (
+                    <LocalStatus
+                      info={localByName.get((printer.deviceName ?? '').trim().toLowerCase()) ?? null}
+                    />
+                  ) : null}
                   <p className="mt-2 text-xs">
                     <span className="font-medium">{t(`printers.roles.${printer.role}` as TranslationKey)}</span>
                     {printer.channels.length > 0
@@ -244,6 +268,8 @@ export function PrintersPage(): ReactElement {
         </CardContent>
       </Card>
 
+      {canPrintSilently() ? <RecentJobsCard /> : null}
+
       <PrinterEditor
         open={creating || editing !== null}
         printer={editing}
@@ -266,6 +292,77 @@ export function PrintersPage(): ReactElement {
         onConfirm={() => removing && remove.mutate(removing.id)}
       />
     </div>
+  );
+}
+
+/** How this computer sees a station's Windows printer. */
+function LocalStatus({ info }: { info: LocalPrinterInfo | null }): ReactElement {
+  const { t } = useI18n();
+  if (!info) {
+    return <p className="mt-2 text-xs font-medium text-destructive">{t('printers.here.notInstalled')}</p>;
+  }
+  if (info.problem) {
+    return (
+      <p className="mt-2 text-xs font-medium text-warning-strong">
+        {t('printers.here.problem', { problem: info.problem })}
+      </p>
+    );
+  }
+  return <p className="mt-2 text-xs text-success">{t('printers.here.ready')}</p>;
+}
+
+/** The last print jobs this computer sent, to trace a missed ticket. */
+function RecentJobsCard(): ReactElement {
+  const { t } = useI18n();
+  const jobsQuery = useQuery({
+    queryKey: ['printers', 'recent-jobs'],
+    queryFn: recentPrintJobs,
+    refetchInterval: 10_000,
+  });
+  const jobs = (jobsQuery.data ?? []).slice(0, 20);
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+        <div>
+          <CardTitle>{t('printers.log.title')}</CardTitle>
+          <CardDescription>{t('printers.log.description')}</CardDescription>
+        </div>
+        <Button size="sm" variant="outline" onClick={() => void jobsQuery.refetch()}>
+          <RefreshCw className="h-3.5 w-3.5" />
+          {t('printers.log.refresh')}
+        </Button>
+      </CardHeader>
+      <CardContent>
+        {jobs.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t('printers.log.empty')}</p>
+        ) : (
+          <ul className="divide-y divide-border text-xs">
+            {jobs.map((job, index) => (
+              <li key={`${job.at}-${index}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                <span className="numeric w-20 shrink-0 text-muted-foreground" dir="ltr">
+                  {new Date(job.at).toLocaleTimeString()}
+                </span>
+                <span className="min-w-0 flex-1 truncate font-medium" dir="ltr">
+                  {job.target}
+                </span>
+                <StatusBadge
+                  tone={!job.ok ? 'red' : job.warning ? 'amber' : 'green'}
+                  label={!job.ok ? t('printers.log.failed') : job.warning ? t('printers.log.warning') : t('printers.log.ok')}
+                />
+                {job.waitedMs >= 1000 ? (
+                  <span className="text-muted-foreground">
+                    {t('printers.log.waited', { seconds: Math.round(job.waitedMs / 1000) })}
+                  </span>
+                ) : null}
+                {job.error || job.warning ? (
+                  <span className="basis-full text-muted-foreground">{job.error ?? job.warning}</span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

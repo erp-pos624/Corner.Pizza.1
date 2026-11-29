@@ -6,7 +6,7 @@ import {
   type RawPrintJob,
 } from '@posshope/shared';
 import { setBridge } from './bridge';
-import { dispatchJobs, resetPrintCaches, sampleOrder } from './print-service';
+import { dispatchJobs, resetPrintCaches, sampleOrder, unroutedKitchenLines } from './print-service';
 import type { PrintableOrder } from './receipt';
 
 /**
@@ -97,13 +97,10 @@ function order(): PrintableOrder {
 
 let htmlJobs: HtmlPrintJob[];
 let rawJobs: RawPrintJob[];
-let release: () => void;
 
-function installBridge(options: { installed?: string[]; holdHtml?: boolean } = {}): void {
+function installBridge(options: { installed?: string[] } = {}): void {
   htmlJobs = [];
   rawJobs = [];
-  let gate: Promise<void> = Promise.resolve();
-  if (options.holdHtml) gate = new Promise((resolve) => (release = resolve));
   setBridge({
     printing: {
       listPrinters: vi.fn(async () =>
@@ -115,7 +112,6 @@ function installBridge(options: { installed?: string[]; holdHtml?: boolean } = {
       ),
       printHtml: vi.fn(async (job: HtmlPrintJob) => {
         htmlJobs.push(job);
-        await gate;
         return { ok: true as const };
       }),
       printRaw: vi.fn(async (job: RawPrintJob) => {
@@ -176,9 +172,10 @@ describe('station dispatch for a new order', () => {
     expect(rawJobs[0]!.host).toBe('192.168.1.50');
   });
 
-  it('sends every printer its job at the same time instead of one after another', async () => {
-    installBridge({ holdHtml: true });
-    const pending = dispatchJobs({
+  it('hands the jobs to the desktop app in order: kitchen stations first, then the receipt', async () => {
+    // The desktop app prints Windows jobs one after another in this order;
+    // printing them simultaneously dropped every ticket but the last.
+    await dispatchJobs({
       jobs: [
         { job: 'KITCHEN', order: order() },
         { job: 'CUSTOMER_RECEIPT', order: order() },
@@ -186,11 +183,8 @@ describe('station dispatch for a new order', () => {
       printers: stations,
       settings: null,
     });
-    // Both spooler jobs are already submitted while the first is still printing.
-    await vi.waitFor(() => expect(htmlJobs).toHaveLength(2));
+    expect(htmlJobs.map((job) => job.deviceName)).toEqual(['XP-80C Pizza', 'XP-80C Cashier']);
     expect(rawJobs).toHaveLength(1);
-    release();
-    await pending;
   });
 
   it('never prints the same order twice at a station', async () => {
@@ -272,5 +266,108 @@ describe('station dispatch for a new order', () => {
       settings: null,
     });
     expect(JSON.stringify(stations)).toBe(snapshot);
+  });
+});
+
+/**
+ * The client's live setup (read from production, never changed): two kitchen
+ * category stations and the cashier receipt, all Windows printers, with the
+ * cashier receipt going to the same "Pizza Line" printer as the pizza tickets.
+ */
+describe("the client's three Windows stations", () => {
+  const live = [
+    {
+      ...pizzaLine,
+      id: 'p',
+      name: 'Pizza line',
+      deviceName: 'Pizza Line',
+      channels: ['POS', 'ONLINE', 'TALABAT'] as PrinterDto['channels'],
+    },
+    {
+      ...kitchen,
+      id: 'k',
+      name: 'Kitchen',
+      connection: 'SPOOLER' as const,
+      host: null,
+      deviceName: 'Kitchen',
+      channels: ['TALABAT', 'ONLINE', 'POS'] as PrinterDto['channels'],
+    },
+    { ...cashier, id: 'c', name: 'Cashier', deviceName: 'Pizza Line' },
+  ];
+
+  it('sends a ticket to every station, the shared printer included', async () => {
+    installBridge({ installed: ['Pizza Line', 'Kitchen'] });
+    const results = await dispatchJobs({
+      jobs: [
+        { job: 'KITCHEN', order: order() },
+        { job: 'CUSTOMER_RECEIPT', order: order() },
+      ],
+      printers: live,
+      settings: null,
+      dedupeKey: 'order-live',
+    });
+    expect(results.get('KITCHEN')?.sent).toEqual(['Pizza line', 'Kitchen']);
+    expect(results.get('CUSTOMER_RECEIPT')?.sent).toEqual(['Cashier']);
+    expect(htmlJobs.map((job) => job.deviceName)).toEqual(['Pizza Line', 'Kitchen', 'Pizza Line']);
+    expect(results.get('KITCHEN')?.unrouted).toEqual([]);
+  });
+
+  it('passes on a warning when Windows reports the printer offline', async () => {
+    setBridge({
+      printing: {
+        listPrinters: async () => [{ name: 'Pizza Line', displayName: '', isDefault: false }],
+        printHtml: async () => ({
+          ok: true as const,
+          warning: '"Pizza Line" is offline. The ticket is waiting in the Windows print queue.',
+        }),
+        printRaw: async () => ({ ok: true as const }),
+      },
+    } as never);
+    const results = await dispatchJobs({
+      jobs: [{ job: 'CUSTOMER_RECEIPT', order: order() }],
+      printers: live,
+      settings: null,
+    });
+    const receipt = results.get('CUSTOMER_RECEIPT')!;
+    expect(receipt.sent).toEqual(['Cashier']);
+    expect(receipt.warnings).toEqual([
+      {
+        printer: 'Cashier',
+        warning: '"Pizza Line" is offline. The ticket is waiting in the Windows print queue.',
+      },
+    ]);
+  });
+});
+
+describe('unroutedKitchenLines', () => {
+  it('names the lines whose category no kitchen station prints', async () => {
+    const extra = {
+      ...order(),
+      lines: [
+        ...order().lines,
+        {
+          name: 'Cola',
+          sizeName: null,
+          quantity: 1,
+          toppings: [],
+          note: null,
+          lineTotal: '30.00',
+          categoryId: 'cat-drinks',
+        },
+      ],
+    };
+    expect(unroutedKitchenLines(stations, extra).map((line) => line.name)).toEqual(['Cola']);
+    const results = await dispatchJobs({
+      jobs: [{ job: 'KITCHEN', order: extra }],
+      printers: stations,
+      settings: null,
+    });
+    expect(results.get('KITCHEN')?.unrouted).toEqual(['Cola']);
+  });
+
+  it('is empty when an "all items" kitchen printer is active, or no kitchen printer exists', () => {
+    const all: PrinterDto = { ...pizzaLine, id: 'all', role: 'KITCHEN_ALL', categoryIds: [] };
+    expect(unroutedKitchenLines([...stations, all], order())).toEqual([]);
+    expect(unroutedKitchenLines([cashier], order())).toEqual([]);
   });
 });

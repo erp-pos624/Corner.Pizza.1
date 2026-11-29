@@ -225,6 +225,14 @@ export const MENU_KINDS = [
 ] as const;
 export type MenuKind = (typeof MENU_KINDS)[number];
 
+/**
+ * Toppings are sold on pizzas only (calzones are filed as pizzas). The POS,
+ * the storefront and the order API all use this one rule.
+ */
+export function kindAcceptsToppings(kind: MenuKind | string | null | undefined): boolean {
+  return kind === 'PIZZA';
+}
+
 export const MENU_KIND_LABELS: Record<MenuKind, string> = {
   PIZZA: 'Pizza',
   SIDE: 'Side',

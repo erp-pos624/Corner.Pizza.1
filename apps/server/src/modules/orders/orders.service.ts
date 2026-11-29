@@ -24,6 +24,7 @@ import {
   type Role,
   type OrderSyncConflict,
   type TaxLineInput,
+  kindAcceptsToppings,
 } from '@posshope/shared';
 import { prisma } from '../../prisma.js';
 import type { PrismaLike } from '../../lib/audit.js';
@@ -509,6 +510,10 @@ function prepareLines(
     } else {
       if (line.sizeId) throw new ValidationError(`${menuItem.name} is not sold by size`);
       unitPrice = Number(menuItem.basePrice).toFixed(2);
+    }
+
+    if (line.toppingIds.length > 0 && !kindAcceptsToppings(menuItem.kind)) {
+      throw new ValidationError(`Toppings can only be added to pizzas, not ${menuItem.name}`);
     }
 
     const selectedToppings: PreparedTopping[] = [];

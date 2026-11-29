@@ -5,6 +5,8 @@ import {
   canTransitionKitchenOrder,
   canTransitionOrder,
   isCancellableOrderStatus,
+  kindAcceptsToppings,
+  MENU_KINDS,
 } from './constants.js';
 
 describe('kitchen order workflow', () => {
@@ -46,5 +48,12 @@ describe('kitchen order workflow', () => {
     expect(canTransitionOrder('confirmed', 'cancelled')).toBe(false);
     expect(isCancellableOrderStatus('confirmed')).toBe(true);
     expect(isCancellableOrderStatus('completed')).toBe(false);
+  });
+});
+
+describe('kindAcceptsToppings', () => {
+  it('allows toppings on pizzas only', () => {
+    expect(MENU_KINDS.filter((kind) => kindAcceptsToppings(kind))).toEqual(['PIZZA']);
+    expect(kindAcceptsToppings(undefined)).toBe(false);
   });
 });
