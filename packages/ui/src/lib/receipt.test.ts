@@ -164,16 +164,25 @@ describe('renderers', () => {
       58,
       'NORMAL',
     );
-    expect(html).toContain('size: 58mm auto');
+    // The print call sets the page size; CSS only removes the page margins.
+    expect(html).toContain('@page { margin: 0; }');
     expect(html).toContain('width: 48mm');
     expect(html).toContain('&lt;script&gt;');
     expect(html).not.toContain('<script>x');
   });
 
-  it('starts the HTML receipt with at most 1mm of top padding', () => {
+  it('starts the HTML receipt with no top padding', () => {
     const html = receiptToHtml(blocks, 80, 'NORMAL');
-    const top = /body \{[^}]*padding: (\d+(?:\.\d+)?)mm/u.exec(html)?.[1];
-    expect(Number(top)).toBeLessThanOrEqual(1);
+    const top = /body \{[^}]*padding: (\d+(?:\.\d+)?)(?:mm)?/u.exec(html)?.[1];
+    expect(Number(top)).toBe(0);
+  });
+
+  it('uses large, heavy type that reads well on a thermal roll', () => {
+    const html = receiptToHtml(blocks, 80, 'NORMAL');
+    expect(html).toContain('font-weight: 600');
+    const sizes = [...html.matchAll(/font-size:(\d+(?:\.\d+)?)px/gu)].map((match) => Number(match[1]));
+    expect(sizes.length).toBeGreaterThan(0);
+    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(13.5);
   });
 
   it('prints "Tel:" for the phone icon on ESC/POS printers', () => {

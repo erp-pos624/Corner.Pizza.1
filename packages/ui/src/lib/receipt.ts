@@ -288,10 +288,15 @@ export function buildReceipt(options: BuildOptions): ReceiptBlock[] {
 // HTML (Windows spooler + preview)
 // ---------------------------------------------------------------------------
 
+/**
+ * Text sizes in CSS px on the 72mm (or 48mm) printable width. Tickets print at
+ * the head's 8 dots per mm, so 1px is about 2.1 dots: NORMAL body text is
+ * about 4mm tall, which reads easily at arm's length on a thermal roll.
+ */
 const FONT_PX: Record<FontScale, Record<'sm' | 'md' | 'lg' | 'xl', number>> = {
-  COMPACT: { sm: 9, md: 10.5, lg: 13, xl: 17 },
-  NORMAL: { sm: 10.5, md: 12, lg: 15, xl: 20 },
-  LARGE: { sm: 12, md: 14, lg: 18, xl: 24 },
+  COMPACT: { sm: 12, md: 13.5, lg: 16, xl: 21 },
+  NORMAL: { sm: 13.5, md: 15, lg: 19, xl: 26 },
+  LARGE: { sm: 15, md: 17.5, lg: 22, xl: 30 },
 };
 
 /** Printable width inside the roll's margins, in millimetres. */
@@ -341,17 +346,22 @@ export function receiptToHtml(
     })
     .join('\n');
   return `<!doctype html><html><head><meta charset="utf-8"><title>Receipt</title><style>
-@page { size: ${paper}mm auto; margin: 0; }
+@page { margin: 0; }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: #fff; color: #000; }
-body { width: ${width}mm; margin: 0 auto; padding: 1mm 0 4mm; font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif; line-height: 1.3; }
-.c { text-align: center; } .rt { text-align: right; } .b { font-weight: 700; }
-.row { display: flex; justify-content: space-between; gap: 2mm; }
+body {
+  width: ${width}mm; margin: 0 auto; padding: 0 0 2mm;
+  font-family: "Segoe UI", Tahoma, Arial, sans-serif; font-weight: 600; line-height: 1.25;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact;
+}
+body > div { margin: 0; padding: 0.25mm 0; }
+.c { text-align: center; } .rt { text-align: right; } .b { font-weight: 800; }
+.row { display: flex; justify-content: space-between; align-items: baseline; gap: 2mm; }
 .row .r { text-align: end; white-space: nowrap; }
-hr { border: 0; border-top: 1px dashed #000; margin: 1.5mm 0; }
-.logo { display: block; margin: 0 auto; max-width: 26mm; max-height: 18mm; }
-body > :first-child { margin-top: 0; }
-.qr svg { width: 26mm; height: 26mm; margin-top: 2mm; }
+hr { border: 0; border-top: 2px dashed #000; margin: 1.2mm 0; }
+.logo { display: block; margin: 0 auto 0.5mm; max-width: 24mm; max-height: 16mm; }
+body > :first-child { margin-top: 0; padding-top: 0; }
+.qr svg { width: 26mm; height: 26mm; margin-top: 1.5mm; }
 </style></head><body>${body}</body></html>`;
 }
 
