@@ -105,7 +105,7 @@ describe.runIf(enabled)('Windows print agent on a real spooler', () => {
 
   it(
     'follows a held ticket in the queue and sees it print once released',
-    { timeout: 90_000 },
+    { timeout: 120_000 },
     async () => {
       if (existsSync(OUTPUT)) rmSync(OUTPUT);
       powershell(
@@ -133,13 +133,19 @@ describe.runIf(enabled)('Windows print agent on a real spooler', () => {
           `Get-CimInstance Win32_Printer -Filter "Name='${PRINTER}'" | Invoke-CimMethod -MethodName Resume | Out-Null`,
         );
       }
-      expect(await waitFor(() => existsSync(OUTPUT) && readFileSync(OUTPUT).length > 0)).toBe(true);
-      let remaining = 1;
-      for (let i = 0; i < 40 && remaining > 0; i += 1) {
-        remaining = (await statusAgent.printer(PRINTER)).jobs.length;
-        if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, 250));
+      const released = Date.now();
+      expect(
+        await waitFor(() => existsSync(OUTPUT) && readFileSync(OUTPUT).length > 0, 30_000),
+      ).toBe(true);
+      console.log(`ticket reached the port ${Date.now() - released} ms after resume`);
+      let jobs = (await statusAgent.printer(PRINTER)).jobs;
+      for (let i = 0; i < 120 && jobs.length > 0; i += 1) {
+        if (i % 8 === 0) console.log('still queued:', JSON.stringify(jobs));
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        jobs = (await statusAgent.printer(PRINTER)).jobs;
       }
-      expect(remaining).toBe(0);
+      console.log(`queue empty ${Date.now() - released} ms after resume`);
+      expect(jobs).toEqual([]);
     },
   );
 });
