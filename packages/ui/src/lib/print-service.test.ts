@@ -214,6 +214,48 @@ describe('station dispatch for a new order', () => {
     expect(rawJobs).toHaveLength(1);
   });
 
+  it('reports the real outcome to a repeat dispatch, and lets a failed ticket print again', async () => {
+    let attempts = 0;
+    setBridge({
+      printing: {
+        listPrinters: async () => [],
+        printHtml: async () => {
+          attempts += 1;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return attempts === 1
+            ? {
+                ok: false as const,
+                code: 'PRINT_FAILED' as const,
+                cancelled: false,
+                error: 'Paper out',
+              }
+            : { ok: true as const };
+        },
+        printRaw: async () => ({ ok: true as const }),
+      },
+    } as never);
+    const run = () =>
+      dispatchJobs({
+        jobs: [{ job: 'CUSTOMER_RECEIPT', order: order() }],
+        printers: stations,
+        settings: null,
+        dedupeKey: 'order-2',
+      });
+    // Two dispatches of the same order at once share one attempt and both see it fail.
+    const [first, second] = await Promise.all([run(), run()]);
+    expect(attempts).toBe(1);
+    expect(first.get('CUSTOMER_RECEIPT')?.failed).toEqual([
+      { printer: 'cashier', error: 'Paper out' },
+    ]);
+    expect(second.get('CUSTOMER_RECEIPT')?.failed).toEqual([
+      { printer: 'cashier', error: 'Paper out' },
+    ]);
+    // The failed ticket is not locked: the next dispatch prints it.
+    const retry = await run();
+    expect(attempts).toBe(2);
+    expect(retry.get('CUSTOMER_RECEIPT')?.sent).toEqual(['cashier']);
+  });
+
   it('matches the saved Windows printer name regardless of letter case', async () => {
     installBridge({ installed: ['xp-80c cashier', 'XP-80C PIZZA'] });
     const results = await dispatchJobs({

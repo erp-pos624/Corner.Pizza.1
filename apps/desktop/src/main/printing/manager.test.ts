@@ -94,6 +94,28 @@ describe('ParallelPrintManager: Windows printers', () => {
     expect(order).toHaveLength(3);
   });
 
+  it('keeps printing at the other two printers when one printer fails during the hand-off', async () => {
+    const { manager, windows, order } = setup();
+    const handOff = windows.handOff;
+    windows.handOff = async (prepared, printer, options, signal) => {
+      if (printer.name === 'Kitchen') throw new PrintError('PRINT_FAILED', 'Paper out');
+      return handOff(prepared, printer, options, signal);
+    };
+    const [pizza, kitchen, cashier] = await Promise.all([
+      manager.printWindows(ticket('Pizza Line', 'order 7')),
+      manager.printWindows(ticket('Kitchen', 'order 7')),
+      manager.printWindows(ticket('Cashier', 'order 7')),
+    ]);
+    expect(kitchen).toMatchObject({ ok: false, code: 'PRINT_FAILED', error: 'Paper out' });
+    expect(pizza.ok && cashier.ok).toBe(true);
+    expect(order.sort()).toEqual(['Cashier:order 7', 'Pizza Line:order 7']);
+    // The spooler hand-off is free again for the next order.
+    await expect(manager.printWindows(ticket('Kitchen', 'order 8'))).resolves.toMatchObject({
+      ok: false,
+    });
+    await expect(manager.printWindows(ticket('Cashier', 'order 8'))).resolves.toEqual({ ok: true });
+  });
+
   it("prints one printer's tickets in order, one at a time, whatever the letter case", async () => {
     const { manager, prepare, order } = setup();
     await Promise.all([

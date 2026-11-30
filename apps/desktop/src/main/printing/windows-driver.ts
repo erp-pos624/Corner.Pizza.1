@@ -167,11 +167,18 @@ async function rasterizeTicket(
     await window.webContents.insertCSS('html, body { overflow: hidden !important; }');
     const height = Math.min(Math.ceil(info.height * plan.zoom) + 2, 16_000);
     window.setContentSize(plan.dots, height);
-    let frame = await nextFrame(window, plan.dots, height);
-    if (frame.getSize().width !== plan.dots)
-      frame = frame.resize({ width: plan.dots, quality: 'best' });
-    const { width, height: frameHeight } = frame.getSize();
-    const cropped = cropToInk(toMonochrome(frame.toBitmap(), width, frameHeight));
+    // The ticket was laid out before the resize; a capture that still comes
+    // back blank was taken before the new frame was painted, so wait for the
+    // next frames (rendering three tickets at once makes this more likely).
+    // A ticket that is still blank after that is refused, never printed.
+    let cropped: ReturnType<typeof cropToInk> = null;
+    for (let attempt = 0; attempt < 3 && !cropped; attempt += 1) {
+      let frame = await nextFrame(window, plan.dots, height);
+      if (frame.getSize().width !== plan.dots)
+        frame = frame.resize({ width: plan.dots, quality: 'best' });
+      const { width, height: frameHeight } = frame.getSize();
+      cropped = cropToInk(toMonochrome(frame.toBitmap(), width, frameHeight));
+    }
     if (!cropped)
       throw new PrintError('EMPTY_TICKET', 'The ticket rendered blank, so nothing was printed');
     const png = nativeImage

@@ -514,22 +514,42 @@ export interface PrintJob {
  * re-render or a retry of the same order never feeds a second sheet.
  */
 const DEDUPE_MS = 120_000;
-const recentJobs = new Map<string, number>();
+/**
+ * Tickets of the last two minutes, keyed by run (order), job and printer, with
+ * the outcome of the one attempt that printed them. A second dispatch of the
+ * same run (the till and the kitchen screen on one computer, a double click)
+ * shares that attempt instead of printing again, and reports its real outcome,
+ * not "printed" while the first attempt may still fail. A ticket that failed
+ * or was skipped is released at once so it can be printed again.
+ */
+const recentJobs = new Map<string, { at: number; outcome: Promise<SendOutcome> }>();
 
-function claimJob(key: string): boolean {
+function sendOnce(key: string | null, send: () => Promise<SendOutcome>): Promise<SendOutcome> {
+  if (!key) return send();
   const now = Date.now();
-  for (const [entry, at] of recentJobs) if (now - at > DEDUPE_MS) recentJobs.delete(entry);
-  if (recentJobs.has(key)) return false;
-  recentJobs.set(key, now);
-  return true;
+  for (const [entry, value] of recentJobs) if (now - value.at > DEDUPE_MS) recentJobs.delete(entry);
+  const existing = recentJobs.get(key);
+  if (existing) return existing.outcome;
+  const outcome = send().then(
+    (result) => {
+      if (!result.ok) recentJobs.delete(key);
+      return result;
+    },
+    (error: unknown) => {
+      recentJobs.delete(key);
+      throw error;
+    },
+  );
+  recentJobs.set(key, { at: now, outcome });
+  return outcome;
 }
 
 /**
- * Sends every job to every matching printer. Each printer gets blocks built
- * from its own saved template and, for category printers, only its own
- * categories' lines. Jobs are handed to the desktop app in order (kitchen
- * first, then the receipt); it prints Windows jobs strictly one after another,
- * because simultaneous silent prints dropped all but the last ticket.
+ * Sends every job to every matching printer (see planPrintRun). Each printer
+ * gets blocks built from its own saved template and, for category printers,
+ * only its own categories' lines. All tickets go to the desktop app at once;
+ * its print manager keeps one queue per printer and hands Windows tickets to
+ * the spooler one at a time (simultaneous hand-offs dropped tickets in 0.2.0).
  * Printer settings are only read, never changed.
  */
 export async function dispatchJobs(params: {
@@ -555,17 +575,18 @@ export async function dispatchJobs(params: {
   }
   for (const ticket of planPrintRun(jobs, printers, settings).tickets) {
     const { job, printer, blocks } = ticket;
-    if (blocks.length === 0) continue;
-    if (dedupeKey && !claimJob(`${dedupeKey}|${job}|${printer.id}`)) {
-      results.get(job)!.sent.push(printer.name); // already printed for this run
-      continue;
-    }
-    tasks.push({ job, printer, blocks });
+    if (blocks.length > 0) tasks.push({ job, printer, blocks });
   }
 
   if (tasks.length > 0) {
+    // Every ticket is handed over at once; the desktop app queues each one for
+    // its own printer.
     const outcomes = await Promise.allSettled(
-      tasks.map((task) => sendToPrinter(task.printer, task.blocks)),
+      tasks.map((task) =>
+        sendOnce(dedupeKey ? `${dedupeKey}|${task.job}|${task.printer.id}` : null, () =>
+          sendToPrinter(task.printer, task.blocks),
+        ),
+      ),
     );
     outcomes.forEach((outcome, index) => {
       const { job, printer } = tasks[index]!;
