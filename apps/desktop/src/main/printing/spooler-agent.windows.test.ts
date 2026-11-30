@@ -97,10 +97,11 @@ describe.runIf(enabled)('Windows print agent on a real spooler', () => {
     expect(state.exists).toBe(true);
     expect(state.driverName).toBe('Generic / Text Only');
     expect(state.portName?.toLowerCase()).toBe(OUTPUT.toLowerCase());
-    expect(Array.isArray(state.jobs)).toBe(true);
+    expect(state.jobs).toEqual([]);
     const check = await createWindowsPrinter({ printAgent, statusAgent }).check(PRINTER);
     expect(check.state).toBe('ready');
     expect(check.details[0]).toContain('Generic / Text Only');
+    expect(check.details).toContain('Windows print queue: empty.');
   });
 
   it(

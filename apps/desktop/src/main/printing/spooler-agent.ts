@@ -104,7 +104,7 @@ function Get-PrinterState([string]$name) {
     workOffline = [bool]$printer.WorkOffline
     detectedErrorState = [int]$printer.DetectedErrorState
     status = [string]$printer.Status
-    jobs = (Get-Jobs $name)
+    jobs = @(Get-Jobs $name)
   }
 }
 
@@ -212,6 +212,18 @@ export function defaultPowerShell(): string {
     'WindowsPowerShell',
     'v1.0',
     'powershell.exe',
+  );
+}
+
+/**
+ * PowerShell turns a list of one into the item itself and an empty list into
+ * `{}` (or null); keep only real jobs.
+ */
+export function normaliseJobs(jobs: unknown): SpoolerJob[] {
+  const list: unknown[] = Array.isArray(jobs) ? jobs : jobs ? [jobs] : [];
+  return list.filter(
+    (job): job is SpoolerJob =>
+      typeof job === 'object' && job !== null && typeof (job as SpoolerJob).id === 'number',
   );
 }
 
@@ -355,7 +367,7 @@ export function createSpoolerAgent(options: AgentOptions): SpoolerAgent {
       const state = answer.printer as SpoolerPrinter;
       return {
         ...state,
-        jobs: Array.isArray(state.jobs) ? state.jobs : state.jobs ? [state.jobs] : [],
+        jobs: normaliseJobs(state.jobs),
       };
     },
     stop() {

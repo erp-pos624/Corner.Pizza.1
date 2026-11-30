@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import {
   createSpoolerAgent,
+  normaliseJobs,
   describeJob,
   describePrinter,
   describeWin32,
@@ -144,5 +145,13 @@ describe('descriptions', () => {
     expect(
       describePrinter({ exists: true, printerStatus: 3, detectedErrorState: 2, jobs: [] }),
     ).toBeNull();
+  });
+
+  it('drops the empty object PowerShell sends for an empty queue', () => {
+    expect(normaliseJobs({})).toEqual([]);
+    expect(normaliseJobs(null)).toEqual([]);
+    expect(normaliseJobs([{}, { id: 4, statusMask: 0, status: '', document: '' }])).toEqual([
+      { id: 4, statusMask: 0, status: '', document: '' },
+    ]);
   });
 });
