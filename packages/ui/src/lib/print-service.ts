@@ -4,17 +4,20 @@
  * A job (customer receipt, kitchen ticket, dispatch slip, Z-report) goes to
  * every active printer whose role matches, whose channel rule allows the
  * order, and — for category printers — that has at least one matching line.
- * The desktop app prints silently to Windows printers installed on this
- * machine and streams ESC/POS to LAN printers; anything else falls back to
- * the system print dialog.
+ * The desktop app renders each ticket to a bitmap and sends it as raw ESC/POS,
+ * either through the Windows print queue of an installed printer (no driver
+ * rendering) or straight to a LAN printer on port 9100. Anything else falls
+ * back to the system print dialog.
  */
 import type {
   LocalPrinterInfo,
   OrderDto,
   PrintLogEntry,
   PrintResult,
+  PrinterCheckResult,
   PrinterDto,
   PrinterRole,
+  PrinterTarget,
   SettingsDto,
   ShiftDto,
 } from '@posshope/shared';
@@ -34,9 +37,7 @@ import { getActiveLanguage } from './language';
 import {
   buildReceipt,
   linesFor,
-  receiptToEscPos,
   receiptToHtml,
-  toBase64,
   type PrintableOrder,
   type ReceiptBlock,
   type ReceiptKind,
@@ -308,35 +309,93 @@ type SendOutcome =
   | { ok: false; skipped: string };
 
 /**
+ * Where the desktop app sends a station's tickets, or why it can't: a Windows
+ * printer is addressed by its exact installed name, a LAN printer by its IP
+ * address and port.
+ */
+export function printerTarget(printer: PrinterDto): { target: PrinterTarget } | { missing: string } {
+  if (printer.connection === 'NETWORK') {
+    const host = printer.host?.trim();
+    if (!host) return { missing: 'No printer IP address is set' };
+    return { target: { kind: 'network', host, port: printer.port || 9100 } };
+  }
+  const deviceName = printer.deviceName?.trim();
+  if (!deviceName) return { missing: 'No Windows printer name is set' };
+  return { target: { kind: 'windows', deviceName } };
+}
+
+/**
  * Hands one ticket to the desktop app's print manager, which queues it for
- * its physical printer, prints every copy and reports one PrintResult. A
- * printer that is not installed on this computer is skipped, not failed:
- * another computer at the restaurant may print it.
+ * its physical printer, renders it once, sends every copy as raw ESC/POS and
+ * reports one PrintResult. A printer that is not installed on this computer
+ * is skipped, not failed: another computer at the restaurant may print it.
  */
 async function sendToPrinter(printer: PrinterDto, blocks: ReceiptBlock[]): Promise<SendOutcome> {
   const bridge = printingBridge();
   if (!bridge) return { ok: false, skipped: 'This screen cannot print silently' };
-  let result: PrintResult;
-  if (printer.connection === 'NETWORK') {
-    if (!printer.host) return { ok: false, skipped: 'No printer IP address is set' };
-    result = await bridge.printRaw({
-      host: printer.host,
-      port: printer.port,
-      dataBase64: toBase64(receiptToEscPos(blocks, printer.paperWidth)),
-      copies: printer.copies,
-    });
-  } else {
-    if (!printer.deviceName?.trim()) return { ok: false, skipped: 'No Windows printer name is set' };
-    result = await bridge.printHtml({
-      html: receiptToHtml(blocks, printer.paperWidth, printer.template.fontScale),
-      deviceName: printer.deviceName,
-      paperWidthMm: printer.paperWidth,
-      copies: printer.copies,
-    });
-  }
+  const route = printerTarget(printer);
+  if ('missing' in route) return { ok: false, skipped: route.missing };
+  const result: PrintResult = await bridge.printTicket({
+    target: route.target,
+    html: receiptToHtml(blocks, printer.paperWidth, printer.template.fontScale),
+    paperWidthMm: printer.paperWidth,
+    copies: printer.copies,
+  });
   if (result.ok) return result.warning ? { ok: true, warning: result.warning } : { ok: true };
   if (result.code === 'NOT_INSTALLED' || result.code === 'UNAVAILABLE') return { ok: false, skipped: result.error };
   return { ok: false, error: result.error };
+}
+
+export interface StationCheck {
+  printer: PrinterDto;
+  state: 'ready' | 'warning' | 'error' | 'not-configured' | 'unsupported';
+  summary: string;
+  details: string[];
+}
+
+/**
+ * Asks the desktop app for the live state of every configured printer: the
+ * Windows queue (installed? offline? jobs stuck?) or the LAN printer itself
+ * (reachable? cover open? paper out?). Read-only: prints nothing.
+ */
+export async function checkStations(printers: readonly PrinterDto[]): Promise<StationCheck[]> {
+  const bridge = printingBridge();
+  const routed: Array<{ printer: PrinterDto; target: PrinterTarget }> = [];
+  const results = new Map<string, StationCheck>();
+  for (const printer of printers) {
+    const route = printerTarget(printer);
+    if ('missing' in route) {
+      results.set(printer.id, { printer, state: 'not-configured', summary: route.missing, details: [] });
+    } else if (!bridge) {
+      results.set(printer.id, {
+        printer,
+        state: 'unsupported',
+        summary: 'Open the Corner POS desktop app on the till to check this printer',
+        details: [],
+      });
+    } else {
+      routed.push({ printer, target: route.target });
+    }
+  }
+  if (bridge && routed.length > 0) {
+    let checks: PrinterCheckResult[];
+    try {
+      checks = await bridge.checkPrinters(routed.map((entry) => entry.target));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      checks = routed.map(() => ({ target: '', state: 'error' as const, summary: message, details: [] }));
+    }
+    routed.forEach((entry, index) => {
+      const check = checks[index];
+      results.set(entry.printer.id, {
+        printer: entry.printer,
+        state: check?.state ?? 'error',
+        summary: check?.summary ?? 'No answer from the print service',
+        details: check?.details ?? [],
+      });
+    });
+  }
+  return printers.map((printer) => results.get(printer.id)!);
 }
 
 /** Test hook: forget which orders were already printed. */

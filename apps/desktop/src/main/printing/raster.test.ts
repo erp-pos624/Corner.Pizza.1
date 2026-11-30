@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cropToInk, pageHeightMicrons, rasterPlan, toMonochrome } from './raster';
+import { cropToInk, rasterPlan, toMonochrome } from './raster';
 
 /** A white BGRA bitmap with the given rows painted in `shade`. */
 function bitmap(width: number, height: number, inkRows: number[], shade = 0): Buffer {
@@ -59,13 +59,5 @@ describe('cropToInk', () => {
 
   it('refuses a blank ticket so a white slip is never printed', () => {
     expect(cropToInk(toMonochrome(bitmap(3, 3, []), 3, 3))).toBeNull();
-  });
-});
-
-describe('pageHeightMicrons', () => {
-  it('sizes the page to the bitmap at the printable width', () => {
-    // 576 x 1152 dots at 72mm wide is 144mm tall.
-    expect(pageHeightMicrons(576, 1152, 72)).toBe(144_500);
-    expect(pageHeightMicrons(576, 10, 72)).toBe(10_000);
   });
 });

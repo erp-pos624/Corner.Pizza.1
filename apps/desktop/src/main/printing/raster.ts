@@ -1,12 +1,9 @@
 /**
- * Turns a rendered ticket into a black-and-white bitmap for thermal printers.
- *
- * Windows thermal drivers are unreliable with text that Chromium prints
- * silently: the client's printers fed a blank slip for every station, while
- * the one image on the slip (the cashier receipt's logo) printed fine. Every
- * station ticket is therefore rendered at the printer's own resolution,
- * reduced to pure black and white and printed as a picture, which is the
- * path the logo proved works on these printers.
+ * Turns a rendered ticket into a black-and-white bitmap at the thermal head's
+ * resolution (8 dots per mm), ready to be sent as ESC/POS raster data
+ * (escpos.ts). Pure black and white keeps every stroke solid on the paper,
+ * and the blank rows above the first printed line are cut so the ticket
+ * starts at the top of the slip.
  */
 
 /** Thermal heads print 8 dots per millimetre (203 dpi). */
@@ -79,12 +76,14 @@ export function toMonochrome(
 /**
  * Cuts the blank paper above the first printed row (keeping `topRows`) and
  * below the last one (keeping `bottomRows`), so the ticket starts right at the
- * top of the slip. Returns null for a blank bitmap: nothing must be printed.
+ * top of the slip. The printer's "feed to cutter" adds the paper the cut needs,
+ * so 1 mm below the last line is enough. Returns null for a blank bitmap:
+ * nothing must be printed.
  */
 export function cropToInk(
   mono: MonoResult,
   topRows = 0,
-  bottomRows = 3 * DOTS_PER_MM,
+  bottomRows = DOTS_PER_MM,
 ): { pixels: Buffer; width: number; height: number } | null {
   if (mono.firstInkRow < 0) return null;
   const start = Math.max(mono.firstInkRow - topRows, 0);
@@ -97,11 +96,4 @@ export function cropToInk(
   );
   mono.pixels.copy(pixels, 0, start * rowBytes, end * rowBytes);
   return { pixels, width: mono.width, height: pixels.length / rowBytes };
-}
-
-/** Page height for a bitmap printed `printableMm` wide, in microns. */
-export function pageHeightMicrons(width: number, height: number, printableMm: number): number {
-  const heightMm = (printableMm * height) / width;
-  // Electron requires at least 353 microns; a hair of slack avoids a second page.
-  return Math.max(Math.ceil(heightMm * 1000) + 500, 10_000);
 }

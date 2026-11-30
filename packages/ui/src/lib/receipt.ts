@@ -2,9 +2,9 @@
  * Receipt and ticket layout, independent of the output device.
  *
  * `buildReceipt` turns an order plus a printer template into a list of
- * blocks. `receiptToHtml` renders those blocks for the Windows spooler (and
- * the dashboard preview); `receiptToEscPos` renders them as raw ESC/POS bytes
- * for network printers. Both read the same blocks, so preview and paper match.
+ * blocks. `receiptToHtml` renders those blocks as one HTML document, used by
+ * the dashboard preview and by the desktop app, which rasterises the same
+ * HTML into ESC/POS for every printer, so preview and paper match.
  */
 import qrcode from 'qrcode-generator';
 import {
@@ -365,128 +365,4 @@ hr { border: 0; border-top: 2px dashed #000; margin: 1.2mm 0; }
 body > :first-child { margin-top: 0; padding-top: 0; line-height: 1.05; }
 .qr svg { width: 26mm; height: 26mm; margin-top: 1.5mm; }
 </style></head><body>${body}</body></html>`;
-}
-
-// ---------------------------------------------------------------------------
-// ESC/POS (network printers)
-// ---------------------------------------------------------------------------
-
-/** Characters per line in font A. */
-export function columnsFor(paper: PaperWidth): number {
-  return paper === 58 ? 32 : 48;
-}
-
-/**
- * ESC/POS printers print ASCII reliably; Arabic needs printer-specific code
- * pages, so non-ASCII text is dropped here. Use a Windows spooler printer for
- * Arabic receipts.
- */
-function ascii(value: string): string {
-  return value
-    .replace(/☎\s*/gu, 'Tel: ')
-    .replace(/[×]/gu, 'x')
-    .replace(/[“”]/gu, '"')
-    .replace(/[−–—]/gu, '-')
-    .replace(/[^\x20-\x7E]/gu, '')
-    .replace(/\s{2,}/gu, ' ')
-    .trimEnd();
-}
-
-function wrap(text: string, width: number): string[] {
-  const out: string[] = [];
-  let rest = text;
-  while (rest.length > width) {
-    const cut = rest.lastIndexOf(' ', width);
-    const at = cut > width / 2 ? cut : width;
-    out.push(rest.slice(0, at));
-    rest = rest.slice(at).trimStart();
-  }
-  if (rest) out.push(rest);
-  return out;
-}
-
-export function receiptToEscPos(blocks: readonly ReceiptBlock[], paper: PaperWidth): Uint8Array {
-  const cols = columnsFor(paper);
-  const bytes: number[] = [];
-  const push = (...values: number[]): void => {
-    bytes.push(...values);
-  };
-  const write = (text: string): void => {
-    for (const char of text) push(char.charCodeAt(0) & 0x7f);
-    push(0x0a);
-  };
-  const align = (value: 'left' | 'center' | 'right' = 'left'): void =>
-    push(0x1b, 0x61, value === 'center' ? 1 : value === 'right' ? 2 : 0);
-  const bold = (on: boolean): void => push(0x1b, 0x45, on ? 1 : 0);
-  const size = (value: 'sm' | 'md' | 'lg' | 'xl' = 'md'): number => {
-    const factor = value === 'xl' ? 0x11 : value === 'lg' ? 0x01 : 0x00;
-    push(0x1d, 0x21, factor);
-    return value === 'xl' ? Math.floor(cols / 2) : cols;
-  };
-
-  push(0x1b, 0x40); // initialise
-  for (const block of blocks) {
-    switch (block.kind) {
-      case 'logo':
-        break; // raster logos need printer-specific setup; skipped on raw TCP
-      case 'divider':
-        align('left');
-        size('md');
-        write('-'.repeat(cols));
-        break;
-      case 'text': {
-        const text = ascii(block.text);
-        if (!text) break;
-        align(block.align);
-        bold(Boolean(block.bold));
-        const width = size(block.size);
-        for (const line of wrap(text, width)) write(line);
-        bold(false);
-        break;
-      }
-      case 'row': {
-        const left = ascii(block.left);
-        const right = ascii(block.right);
-        if (!left && !right) break;
-        align('left');
-        bold(Boolean(block.bold));
-        const width = size(block.size === 'lg' ? 'md' : block.size);
-        const room = Math.max(width - right.length - 1, 4);
-        const leftLines = wrap(left, room);
-        const first = leftLines.shift() ?? '';
-        write(`${first}${' '.repeat(Math.max(width - first.length - right.length, 1))}${right}`);
-        for (const line of leftLines) write(line);
-        bold(false);
-        break;
-      }
-      case 'qr': {
-        const data = Array.from(ascii(block.data)).map((char) => char.charCodeAt(0));
-        if (data.length === 0) break;
-        align('center');
-        const length = data.length + 3;
-        push(0x1d, 0x28, 0x6b, 4, 0, 0x31, 0x41, 0x32, 0x00); // model 2
-        push(0x1d, 0x28, 0x6b, 3, 0, 0x31, 0x43, 0x06); // module size
-        push(0x1d, 0x28, 0x6b, 3, 0, 0x31, 0x45, 0x31); // error correction M
-        push(0x1d, 0x28, 0x6b, length & 0xff, length >> 8, 0x31, 0x50, 0x30, ...data);
-        push(0x1d, 0x28, 0x6b, 3, 0, 0x31, 0x51, 0x30); // print
-        push(0x0a);
-        break;
-      }
-      default:
-        break;
-    }
-  }
-  size('md');
-  align('left');
-  // GS V 66 0: feed just far enough for the last line to clear the cutter,
-  // then partial cut. Extra line feeds here would stay above the print head
-  // and come out as blank paper at the top of the *next* receipt.
-  push(0x1d, 0x56, 0x42, 0x00);
-  return Uint8Array.from(bytes);
-}
-
-export function toBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
 }

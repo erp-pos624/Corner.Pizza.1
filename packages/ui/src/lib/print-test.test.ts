@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   defaultTemplateFor,
-  type HtmlPrintJob,
+  type TicketPrintJob,
   type MenuItemDto,
   type PrinterDto,
 } from '@posshope/shared';
@@ -243,20 +243,21 @@ describe('all-printers test scenarios', () => {
   });
 
   it('on the desktop app, sends every ticket together and reports each printer', async () => {
-    const sent: HtmlPrintJob[] = [];
+    const sent: Array<{ deviceName: string }> = [];
     setBridge({
       printing: {
         listPrinters: async () => [],
-        printHtml: vi.fn(async (job: HtmlPrintJob) => {
-          sent.push(job);
-          return job.deviceName === 'Kitchen'
+        printTicket: vi.fn(async (job: TicketPrintJob) => {
+          const deviceName =
+            job.target.kind === 'windows' ? job.target.deviceName : job.target.host;
+          sent.push({ deviceName });
+          return deviceName === 'Kitchen'
             ? {
                 ok: true as const,
                 warning: '"Kitchen" is offline. The ticket is waiting in the Windows print queue.',
               }
             : { ok: true as const };
         }),
-        printRaw: async () => ({ ok: true as const }),
       },
     } as never);
     const [, online] = buildTestScenarios(live, menu, null);

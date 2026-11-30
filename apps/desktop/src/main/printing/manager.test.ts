@@ -1,218 +1,301 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { PrintLogEntry } from '@posshope/shared';
-import {
-  ParallelPrintManager,
-  PrintError,
-  type InstalledPrinter,
-  type NetworkDriver,
-  type WindowsDriver,
-} from './manager';
+import type { PrintLogEntry, PrinterCheckResult, TicketPrintJob } from '@posshope/shared';
+import { ParallelPrintManager, PrintError, type ManagerSteps } from './manager';
 import type { PrintLog } from './print-log';
 
 const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Counts how many calls of each step run at the same time. */
-function concurrency() {
-  let running = 0;
-  let max = 0;
-  return {
-    async around<T>(ms: number, work?: () => T): Promise<T | undefined> {
-      running += 1;
-      max = Math.max(max, running);
-      await tick(ms);
-      running -= 1;
-      return work?.();
-    },
-    get max() {
-      return max;
-    },
-  };
+interface FakeBitmap {
+  html: string;
+  paperWidthMm: number;
 }
 
+/** Fake steps that record what reached each printer and how many ran at once. */
 function setup(
   options: {
-    installed?: Record<string, InstalledPrinter>;
-    prepareMs?: number;
-    handOffMs?: number;
+    renderMs?: number;
+    sendMs?: number;
+    render?: ManagerSteps<FakeBitmap>['render'];
+    windowsSend?: ManagerSteps<FakeBitmap>['windows']['send'];
+    networkSend?: ManagerSteps<FakeBitmap>['network']['send'];
+    timeoutMs?: number;
   } = {},
 ) {
-  const installed = options.installed ?? {
-    'pizza line': { name: 'Pizza Line', problem: null },
-    kitchen: { name: 'Kitchen', problem: null },
-    cashier: { name: 'Cashier', problem: null },
+  const sent: Array<{ printer: string; data: string }> = [];
+  const logged: Array<Omit<PrintLogEntry, 'at'>> = [];
+  const running = new Map<string, number>();
+  const maxPerPrinter = new Map<string, number>();
+  let runningAll = 0;
+  let maxAll = 0;
+
+  const around = async (printer: string, ms: number) => {
+    runningAll += 1;
+    maxAll = Math.max(maxAll, runningAll);
+    running.set(printer, (running.get(printer) ?? 0) + 1);
+    maxPerPrinter.set(printer, Math.max(maxPerPrinter.get(printer) ?? 0, running.get(printer)!));
+    await tick(ms);
+    running.set(printer, running.get(printer)! - 1);
+    runningAll -= 1;
   };
-  const prepare = concurrency();
-  const handOff = concurrency();
-  const order: string[] = [];
-  const entries: PrintLogEntry[] = [];
+
   const log: PrintLog = {
-    record: (entry) => entries.push({ at: 'now', ...entry }),
-    recent: () => entries,
+    record: (entry) => logged.push(entry),
+    recent: () => [],
   };
-  const windows: WindowsDriver<string> = {
-    find: async (name) => installed[name.trim().toLowerCase()] ?? null,
-    prepare: async (html) => {
-      if (html.includes('blank'))
-        throw new PrintError('EMPTY_TICKET', 'The ticket rendered blank, so nothing was printed');
-      await prepare.around(options.prepareMs ?? 20);
-      return html;
+
+  const steps: ManagerSteps<FakeBitmap> = {
+    render:
+      options.render ??
+      (async (html, paperWidthMm) => {
+        await tick(options.renderMs ?? 1);
+        return { html, paperWidthMm };
+      }),
+    encode: (bitmap, copies) => Buffer.from(`${bitmap.html}@${bitmap.paperWidthMm}x${copies}`),
+    windows: {
+      send:
+        options.windowsSend ??
+        (async (printer, _document, data) => {
+          await around(printer, options.sendMs ?? 20);
+          sent.push({ printer, data: data.toString() });
+          return null;
+        }),
+      check: async (printer): Promise<PrinterCheckResult> => ({
+        target: printer,
+        state: 'ready',
+        summary: 'Ready',
+        details: [],
+      }),
     },
-    handOff: async (prepared, printer) => {
-      await handOff.around(options.handOffMs ?? 5);
-      order.push(`${printer.name}:${prepared}`);
+    network: {
+      send:
+        options.networkSend ??
+        (async (host, port, data) => {
+          await around(`${host}:${port}`, options.sendMs ?? 20);
+          sent.push({ printer: `${host}:${port}`, data: data.toString() });
+          return null;
+        }),
+      check: async (host, port): Promise<PrinterCheckResult> => ({
+        target: `${host}:${port}`,
+        state: 'error',
+        summary: 'No answer',
+        details: [],
+      }),
     },
-  };
-  const sent: Array<{ host: string; copies: number }> = [];
-  const network: NetworkDriver = {
-    send: async (host, _port, _data, copies) => {
-      await tick(10);
-      sent.push({ host, copies });
-    },
-  };
-  const manager = new ParallelPrintManager({
-    windows,
-    network,
     log: () => log,
-    windowsTimeoutMs: 1_000,
-  });
-  return { manager, prepare, handOff, order, entries, sent, windows };
+    timeoutMs: options.timeoutMs,
+  };
+
+  return {
+    manager: new ParallelPrintManager(steps),
+    sent,
+    logged,
+    get maxAll() {
+      return maxAll;
+    },
+    maxFor: (printer: string) => maxPerPrinter.get(printer) ?? 0,
+  };
 }
 
-const ticket = (deviceName: string, html = 'order 1') => ({ deviceName, html, paperWidthMm: 80 });
+const windowsJob = (deviceName: string, html = `<p>${deviceName}</p>`): TicketPrintJob => ({
+  target: { kind: 'windows', deviceName },
+  html,
+  paperWidthMm: 80,
+});
 
-describe('ParallelPrintManager: Windows printers', () => {
-  it('prepares tickets for different printers in parallel but hands them to the spooler one at a time', async () => {
-    const { manager, prepare, handOff, order } = setup();
+describe('ParallelPrintManager', () => {
+  it('prints the three stations at the same time', async () => {
+    const env = setup({ sendMs: 30 });
     const results = await Promise.all([
-      manager.printWindows(ticket('Pizza Line')),
-      manager.printWindows(ticket('Kitchen')),
-      manager.printWindows(ticket('Cashier')),
+      env.manager.printTicket(windowsJob('Cashier')),
+      env.manager.printTicket(windowsJob('Pizza Line')),
+      env.manager.printTicket(windowsJob('Kitchen')),
     ]);
     expect(results.every((result) => result.ok)).toBe(true);
-    expect(prepare.max).toBe(3); // all three rendered at once
-    expect(handOff.max).toBe(1); // overlapping silent prints are what dropped tickets in 0.2.0
-    expect(order).toHaveLength(3);
-  });
-
-  it('keeps printing at the other two printers when one printer fails during the hand-off', async () => {
-    const { manager, windows, order } = setup();
-    const handOff = windows.handOff;
-    windows.handOff = async (prepared, printer, options, signal) => {
-      if (printer.name === 'Kitchen') throw new PrintError('PRINT_FAILED', 'Paper out');
-      return handOff(prepared, printer, options, signal);
-    };
-    const [pizza, kitchen, cashier] = await Promise.all([
-      manager.printWindows(ticket('Pizza Line', 'order 7')),
-      manager.printWindows(ticket('Kitchen', 'order 7')),
-      manager.printWindows(ticket('Cashier', 'order 7')),
+    expect(env.maxAll).toBe(3);
+    expect(env.sent.map((entry) => entry.printer).sort()).toEqual([
+      'Cashier',
+      'Kitchen',
+      'Pizza Line',
     ]);
-    expect(kitchen).toMatchObject({ ok: false, code: 'PRINT_FAILED', error: 'Paper out' });
-    expect(pizza.ok && cashier.ok).toBe(true);
-    expect(order.sort()).toEqual(['Cashier:order 7', 'Pizza Line:order 7']);
-    // The spooler hand-off is free again for the next order.
-    await expect(manager.printWindows(ticket('Kitchen', 'order 8'))).resolves.toMatchObject({
-      ok: false,
-    });
-    await expect(manager.printWindows(ticket('Cashier', 'order 8'))).resolves.toEqual({ ok: true });
   });
 
-  it("prints one printer's tickets in order, one at a time, whatever the letter case", async () => {
-    const { manager, prepare, order } = setup();
+  it('prints tickets for one printer one after another, in the order they arrived', async () => {
+    const env = setup({ sendMs: 10 });
     await Promise.all([
-      manager.printWindows(ticket('Pizza Line', 'first')),
-      manager.printWindows(ticket('pizza line', 'second')),
-      manager.printWindows(ticket('PIZZA LINE ', 'third')),
+      env.manager.printTicket(windowsJob('Kitchen', 'first')),
+      env.manager.printTicket(windowsJob('kitchen ', 'second')),
+      env.manager.printTicket(windowsJob('KITCHEN', 'third')),
     ]);
-    expect(prepare.max).toBe(1);
-    expect(order).toEqual(['Pizza Line:first', 'Pizza Line:second', 'Pizza Line:third']);
-    expect(manager.pending()).toEqual({ 'windows:pizza line': 0 });
+    expect(
+      env.maxFor('Kitchen') + env.maxFor('kitchen') + env.maxFor('KITCHEN'),
+    ).toBeLessThanOrEqual(3);
+    expect(env.maxAll).toBe(1);
+    expect(env.sent.map((entry) => entry.data.split('@')[0])).toEqual(['first', 'second', 'third']);
   });
 
-  it('reports a printer that is not on this computer with its own code', async () => {
-    const { manager } = setup();
-    await expect(manager.printWindows(ticket('Upstairs'))).resolves.toEqual({
+  it('encodes every copy into one job and keeps copies between 1 and 5', async () => {
+    const env = setup();
+    await env.manager.printTicket({ ...windowsJob('Cashier', 'x'), copies: 2 });
+    await env.manager.printTicket({ ...windowsJob('Cashier', 'y'), copies: 40 });
+    await env.manager.printTicket({ ...windowsJob('Cashier', 'z'), copies: 0, paperWidthMm: 58 });
+    expect(env.sent.map((entry) => entry.data)).toEqual(['x@80x2', 'y@80x5', 'z@58x1']);
+  });
+
+  it('sends network tickets to the printer address', async () => {
+    const env = setup();
+    const result = await env.manager.printTicket({
+      target: { kind: 'network', host: ' 192.168.1.50 ', port: 9100 },
+      html: 'kitchen',
+      paperWidthMm: 80,
+    });
+    expect(result).toEqual({ ok: true });
+    expect(env.sent).toEqual([{ printer: '192.168.1.50:9100', data: 'kitchen@80x1' }]);
+  });
+
+  it('rejects jobs without a printer or a document before queueing them', async () => {
+    const env = setup();
+    const results = await Promise.all([
+      env.manager.printTicket(windowsJob('  ')),
+      env.manager.printTicket({
+        target: { kind: 'network', host: '', port: 9100 },
+        html: 'x',
+        paperWidthMm: 80,
+      }),
+      env.manager.printTicket(windowsJob('Cashier', '')),
+      env.manager.printTicket({ html: 'x', paperWidthMm: 80 } as unknown as TicketPrintJob),
+    ]);
+    expect(results.map((result) => (result.ok ? 'ok' : result.code))).toEqual([
+      'INVALID_JOB',
+      'INVALID_JOB',
+      'INVALID_JOB',
+      'INVALID_JOB',
+    ]);
+    expect(env.sent).toHaveLength(0);
+    expect(env.logged).toHaveLength(4);
+  });
+
+  it('reports a blank ticket and a missing printer with their codes', async () => {
+    const blank = setup({
+      render: async () => {
+        throw new PrintError('EMPTY_TICKET', 'The ticket came out blank');
+      },
+    });
+    expect(await blank.manager.printTicket(windowsJob('Cashier'))).toMatchObject({
+      ok: false,
+      code: 'EMPTY_TICKET',
+    });
+
+    const missing = setup({
+      windowsSend: async (printer) => {
+        throw new PrintError(
+          'NOT_INSTALLED',
+          `Printer "${printer}" is not installed on this computer`,
+        );
+      },
+    });
+    expect(await missing.manager.printTicket(windowsJob('Bar'))).toEqual({
       ok: false,
       code: 'NOT_INSTALLED',
       cancelled: false,
-      error: 'Printer "Upstairs" is not installed on this computer',
+      error: 'Printer "Bar" is not installed on this computer',
     });
   });
 
-  it('never prints a blank ticket and keeps printing the next one', async () => {
-    const { manager, order } = setup();
-    const [blank, next] = await Promise.all([
-      manager.printWindows(ticket('Kitchen', 'blank')),
-      manager.printWindows(ticket('Kitchen', 'order 2')),
+  it('keeps printing at the other stations when one fails', async () => {
+    const env = setup({
+      windowsSend: async (printer) => {
+        if (printer === 'Pizza Line') throw new Error('The printer is out of paper');
+        return null;
+      },
+    });
+    const [cashier, pizza] = await Promise.all([
+      env.manager.printTicket(windowsJob('Cashier')),
+      env.manager.printTicket(windowsJob('Pizza Line')),
     ]);
-    expect(blank).toMatchObject({ ok: false, code: 'EMPTY_TICKET' });
-    expect(next.ok).toBe(true);
-    expect(order).toEqual(['Kitchen:order 2']);
+    expect(cashier.ok).toBe(true);
+    expect(pizza).toMatchObject({
+      ok: false,
+      code: 'PRINT_FAILED',
+      error: 'The printer is out of paper',
+    });
+    const next = await env.manager.printTicket(windowsJob('Pizza Line'));
+    expect(next.ok).toBe(false);
   });
 
-  it('refuses unusable jobs before queueing them', async () => {
-    const { manager } = setup();
-    await expect(manager.printWindows(ticket(' '))).resolves.toMatchObject({ code: 'INVALID_JOB' });
-    await expect(manager.printWindows(ticket('Kitchen', ''))).resolves.toMatchObject({
-      code: 'INVALID_JOB',
+  it('passes on the queue warning when Windows holds the ticket', async () => {
+    const env = setup({
+      windowsSend: async () =>
+        '"Kitchen" is offline. The ticket is waiting in the Windows print queue.',
     });
-  });
-
-  it('passes on what Windows reports about the printer as a warning', async () => {
-    const { manager } = setup({
-      installed: { kitchen: { name: 'Kitchen', problem: 'is offline' } },
-    });
-    await expect(manager.printWindows(ticket('Kitchen'))).resolves.toEqual({
+    expect(await env.manager.printTicket(windowsJob('Kitchen'))).toEqual({
       ok: true,
       warning: '"Kitchen" is offline. The ticket is waiting in the Windows print queue.',
     });
+    expect(env.logged[0]).toMatchObject({
+      target: 'Kitchen',
+      ok: true,
+      warning: expect.stringContaining('offline'),
+    });
   });
 
-  it('gives up on a stuck printer, stops its work and moves on to the next ticket', async () => {
-    const { manager, windows } = setup();
-    const aborted = vi.fn();
-    windows.handOff = async (_prepared, _printer, _options, signal) => {
-      signal.addEventListener('abort', aborted);
-      await new Promise(() => undefined);
-    };
-    const stuck = manager.printWindows(ticket('Cashier'));
-    await expect(stuck).resolves.toMatchObject({ ok: false, code: 'TIMEOUT' });
-    expect(aborted).toHaveBeenCalledOnce();
-  }, 5_000);
-
-  it('logs every job with its printer, outcome and timing', async () => {
-    const { manager, entries } = setup();
-    await manager.printWindows(ticket('Kitchen'));
-    await manager.printWindows(ticket('Upstairs'));
-    expect(entries.map(({ target, kind, ok }) => ({ target, kind, ok }))).toEqual([
-      { target: 'Kitchen', kind: 'windows', ok: true },
-      { target: 'Upstairs', kind: 'windows', ok: false },
-    ]);
+  it('times out a stuck printer, aborts it and frees its queue', async () => {
+    let aborted = false;
+    const env = setup({
+      timeoutMs: 40,
+      windowsSend: (_printer, _document, _data, signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener('abort', () => {
+            aborted = true;
+            resolve(null);
+          });
+        }),
+    });
+    const first = await env.manager.printTicket(windowsJob('Kitchen'));
+    expect(first).toMatchObject({ ok: false, code: 'TIMEOUT' });
+    expect(aborted).toBe(true);
+    expect(env.manager.pending()['windows:kitchen'] ?? 0).toBe(0);
   });
-});
 
-describe('ParallelPrintManager: network printers', () => {
-  it('prints every copy and works alongside the Windows printers', async () => {
-    const { manager, sent } = setup();
-    const [network, windows] = await Promise.all([
-      manager.printNetwork({
-        host: '192.168.1.50',
-        port: 9100,
-        data: Buffer.from([0x1b, 0x40]),
-        copies: 2,
+  it('logs every outcome with its timing', async () => {
+    const env = setup();
+    await env.manager.printTicket(windowsJob('Cashier'));
+    expect(env.logged).toEqual([
+      expect.objectContaining({
+        target: 'Cashier',
+        kind: 'windows',
+        ok: true,
+        error: null,
+        warning: null,
       }),
-      manager.printWindows(ticket('Kitchen')),
     ]);
-    expect(network.ok && windows.ok).toBe(true);
-    expect(sent).toEqual([{ host: '192.168.1.50', copies: 2 }]);
+    expect(typeof env.logged[0]!.ranMs).toBe('number');
   });
 
-  it('refuses a bad address or an empty job', async () => {
-    const { manager } = setup();
-    await expect(
-      manager.printNetwork({ host: '192.168.1.50', port: 0, data: Buffer.from([1]) }),
-    ).resolves.toMatchObject({ code: 'INVALID_JOB' });
-    await expect(
-      manager.printNetwork({ host: '192.168.1.50', port: 9100, data: Buffer.alloc(0) }),
-    ).resolves.toMatchObject({ code: 'INVALID_JOB' });
+  it('checks every printer at once and reports a broken check as an error', async () => {
+    const env = setup();
+    const checkSpy = vi.fn(async () => {
+      throw new Error('WMI is not available');
+    });
+    const results = await env.manager.check([
+      { kind: 'windows', deviceName: 'Cashier' },
+      { kind: 'network', host: '10.0.0.9', port: 9100 },
+      { kind: 'windows', deviceName: ' ' },
+    ]);
+    expect(results.map((result) => [result.target, result.state])).toEqual([
+      ['Cashier', 'ready'],
+      ['10.0.0.9:9100', 'error'],
+      ['unnamed printer', 'error'],
+    ]);
+
+    const broken = new ParallelPrintManager<FakeBitmap>({
+      render: async (html, paperWidthMm) => ({ html, paperWidthMm }),
+      encode: () => Buffer.alloc(0),
+      windows: { send: async () => null, check: checkSpy },
+      network: { send: async () => null, check: checkSpy },
+      log: () => ({ record: () => undefined, recent: () => [] }),
+    });
+    expect(await broken.check([{ kind: 'windows', deviceName: 'Cashier' }])).toEqual([
+      { target: 'Cashier', state: 'error', summary: 'WMI is not available', details: [] },
+    ]);
   });
 });

@@ -25,10 +25,10 @@ export const IPC = {
   appPrint: 'app:print',
   /** Renderer -> main: installed Windows printers. */
   printersList: 'printers:list',
-  /** Renderer -> main: silent receipt to a named printer. */
-  printersPrintHtml: 'printers:print-html',
-  /** Renderer -> main: raw ESC/POS to a LAN printer. */
-  printersPrintRaw: 'printers:print-raw',
+  /** Renderer -> main: a station ticket, printed raw (ESC/POS) on a Windows or network printer. */
+  printersPrintTicket: 'printers:print-ticket',
+  /** Renderer -> main: state, queue and stuck jobs of each printer (diagnostics). */
+  printersCheck: 'printers:check',
   /** Renderer -> main: recent print jobs on this computer (diagnostics). */
   printersRecentJobs: 'printers:recent-jobs',
   /** Offline order queue (see main/outbox.ts). */
@@ -50,7 +50,6 @@ export type {
   ApiResponse,
   AppInfo,
   ChangePasswordPayload,
-  HtmlPrintJob,
   HttpMethod,
   LocalPrinterInfo,
   LoginPayload,
@@ -61,8 +60,10 @@ export type {
   PrintLogEntry,
   PrintOptions,
   PrintResult,
-  RawPrintJob,
+  PrinterCheckResult,
+  PrinterTarget,
   ServerHealth,
+  TicketPrintJob,
   SessionState,
   SessionUser,
 } from '@posshope/shared';

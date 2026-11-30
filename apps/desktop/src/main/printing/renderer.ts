@@ -1,69 +1,15 @@
 /**
- * Windows printers: finds the installed printer, renders the ticket to a
- * black-and-white picture at the printer's resolution and hands it to the
- * Windows spooler. Thermal drivers drop the text Chromium prints silently
- * (blank slips; only images printed), so tickets are always printed as a
- * picture; see raster.ts. Queues, timeouts and logging live in manager.ts.
+ * Renders a station ticket to a black-and-white bitmap at the printer's own
+ * resolution (8 dots per mm), using the saved ticket layout. The bitmap is
+ * sent to the printer as ESC/POS raster data (escpos.ts), so what prints is
+ * exactly what was laid out, Arabic and logo included, with no driver
+ * rendering in between. Blank rows above the first printed line are cut.
  */
-import { BrowserWindow, nativeImage, type NativeImage, type WebContents } from 'electron';
-import { PrintError, type InstalledPrinter, type WindowsDriver } from './manager.js';
-import { printerProblem } from './printer-status.js';
-import { cropToInk, pageHeightMicrons, rasterPlan, toMonochrome } from './raster.js';
+import { BrowserWindow, type NativeImage } from 'electron';
+import { PrintError } from './manager.js';
+import { cropToInk, rasterPlan, toMonochrome, type MonoResult } from './raster.js';
 
-/** A ticket rendered and ready to print as a picture. */
-export interface TicketPicture {
-  png: Buffer;
-  width: number;
-  height: number;
-  printableMm: number;
-}
-
-/**
- * Installed printers and their Windows status, looked up at most every 5 s
- * (a printer can be switched off or run out of paper at any time).
- */
-const INSTALLED_TTL_MS = 5_000;
-
-export function createWindowsDriver(
-  contents: () => WebContents | null,
-): WindowsDriver<TicketPicture> & {
-  forget(): void;
-} {
-  let cache: { at: number; printers: Promise<Map<string, InstalledPrinter>> } | null = null;
-
-  const installed = (): Promise<Map<string, InstalledPrinter>> => {
-    const now = Date.now();
-    if (cache && now - cache.at < INSTALLED_TTL_MS) return cache.printers;
-    const source = contents();
-    const printers = source
-      ? source
-          .getPrintersAsync()
-          .then(
-            (list) =>
-              new Map(
-                list.map((printer) => [
-                  printer.name.trim().toLowerCase(),
-                  { name: printer.name, problem: printerProblem(printer.status) },
-                ]),
-              ),
-          )
-          .catch(() => new Map<string, InstalledPrinter>())
-      : Promise.resolve(new Map<string, InstalledPrinter>());
-    cache = { at: now, printers };
-    return printers;
-  };
-
-  return {
-    forget() {
-      cache = null;
-    },
-    async find(deviceName) {
-      return (await installed()).get(deviceName.trim().toLowerCase()) ?? null;
-    },
-    prepare: rasterizeTicket,
-    handOff: printPicture,
-  };
-}
+export type TicketBitmap = Pick<MonoResult, 'pixels' | 'width' | 'height'>;
 
 function hiddenWindow(
   signal: AbortSignal,
@@ -148,11 +94,11 @@ function nextFrame(window: BrowserWindow, width: number, height: number): Promis
   });
 }
 
-async function rasterizeTicket(
+export async function renderTicket(
   html: string,
   paperWidthMm: number,
   signal: AbortSignal,
-): Promise<TicketPicture> {
+): Promise<TicketBitmap> {
   const plan = rasterPlan(paperWidthMm);
   const window = hiddenWindow(signal, {
     offscreen: true,
@@ -181,53 +127,7 @@ async function rasterizeTicket(
     }
     if (!cropped)
       throw new PrintError('EMPTY_TICKET', 'The ticket rendered blank, so nothing was printed');
-    const png = nativeImage
-      .createFromBitmap(cropped.pixels, { width: cropped.width, height: cropped.height })
-      .toPNG();
-    return { png, width: cropped.width, height: cropped.height, printableMm: plan.printableMm };
-  } finally {
-    if (!window.isDestroyed()) window.destroy();
-  }
-}
-
-async function printPicture(
-  picture: TicketPicture,
-  printer: InstalledPrinter,
-  options: { paperWidthMm: number; copies: number },
-  signal: AbortSignal,
-): Promise<void> {
-  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-@page { margin: 0; }
-html, body { margin: 0; padding: 0; background: #fff; }
-img { display: block; width: ${picture.printableMm}mm; height: auto; margin: 0 auto; image-rendering: pixelated; }
-</style></head><body><img src="data:image/png;base64,${picture.png.toString('base64')}" alt=""></body></html>`;
-  const window = hiddenWindow(signal, { offscreen: false, width: 400, height: 800 });
-  try {
-    await loadTicket(window, html);
-    await new Promise<void>((resolve, reject) => {
-      window.webContents.print(
-        {
-          silent: true,
-          printBackground: true,
-          copies: options.copies,
-          margins: { marginType: 'none' },
-          pageSize: {
-            width: options.paperWidthMm * 1000,
-            height: pageHeightMicrons(picture.width, picture.height, picture.printableMm),
-          },
-          deviceName: printer.name,
-        },
-        (success, reason) =>
-          success
-            ? resolve()
-            : reject(
-                new PrintError(
-                  /cancel/iu.test(reason ?? '') ? 'CANCELLED' : 'PRINT_FAILED',
-                  reason || 'Printing failed',
-                ),
-              ),
-      );
-    });
+    return cropped;
   } finally {
     if (!window.isDestroyed()) window.destroy();
   }
