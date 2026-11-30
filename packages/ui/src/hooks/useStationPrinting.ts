@@ -8,10 +8,10 @@ import { hasCapability, useDeviceConfig } from '../lib/device';
 import {
   dispatchJobs,
   dispatchPrint,
+  jobsForOrder,
   printableFromKitchen,
   printableFromOrder,
   type DispatchResult,
-  type PrintJob,
 } from '../lib/print-service';
 
 const PRINTERS_KEY = ['printers'] as const;
@@ -113,18 +113,15 @@ export function useStationPrinting(options: {
       const configured = await loadPrinters();
       if (configured.length === 0) return { kitchenRouted: false, kitchenWanted: autoKitchen };
       const taxRate = settings?.taxRate ?? null;
-      const jobs: PrintJob[] = [];
-      if (autoKitchen) {
-        jobs.push({
-          job: 'KITCHEN',
-          order: printableFromOrder(addedItems ? { ...order, items: addedItems } : order, categoryOf, taxRate),
-        });
-      }
-      if (!addedItems && autoReceipts) {
-        const full = printableFromOrder(order, categoryOf, taxRate);
-        jobs.push({ job: 'CUSTOMER_RECEIPT', order: full });
-        if (order.type === 'DELIVERY') jobs.push({ job: 'DELIVERY_DISPATCH', order: full });
-      }
+      const full = printableFromOrder(order, categoryOf, taxRate);
+      // Items added to an open tab print in the kitchen only.
+      const jobs = jobsForOrder(full, {
+        kitchen: autoKitchen,
+        receipts: !addedItems && autoReceipts,
+        kitchenOrder: addedItems
+          ? printableFromOrder({ ...order, items: addedItems }, categoryOf, taxRate)
+          : full,
+      });
       if (jobs.length === 0) return { kitchenRouted: false, kitchenWanted: false };
 
       // Items added to an open tab are a new print run for the same order.

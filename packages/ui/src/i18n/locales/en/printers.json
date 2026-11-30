@@ -95,5 +95,54 @@
     "warning": "Waiting",
     "refresh": "Refresh",
     "waited": "waited {seconds}s"
+  },
+  "testAll": "Test service (all printers)",
+  "serviceTest": {
+    "title": "Test service — all printers",
+    "descriptionDesktop": "Sends a test order to every printer together, exactly like a real order: your saved printers, categories and ticket layouts. Tickets are marked TEST — do not prepare.",
+    "descriptionBrowser": "Runs the same printer routing with your saved printers, categories and ticket layouts and shows what each printer would print. A browser can only print one printer at a time through the print dialog: print each ticket below and choose its printer. Printing to all printers together needs the desktop app.",
+    "scenarios": {
+      "POS": {
+        "title": "Till order",
+        "description": "An in-store order with items for every station, plus the customer receipt."
+      },
+      "ONLINE": {
+        "title": "Website order",
+        "description": "A website delivery order with items for every station, plus the customer receipt."
+      },
+      "ONLINE_ONE_STATION": {
+        "title": "Website order, one station",
+        "description": "A website order whose items belong to one station only. The other stations must not print."
+      }
+    },
+    "unavailable": {
+      "NO_ITEMS": "No items on sale match the stations' categories, so this test order cannot be built.",
+      "NEEDS_TWO_STATIONS": "This test needs at least two stations with selected categories."
+    },
+    "orderItems": "Test order",
+    "expectSilent": "Must not print: {printers}",
+    "run": "Run test",
+    "prepare": "Prepare tickets",
+    "runFailed": "The test could not run",
+    "routingOk": "Routing check passed: {printing} printer(s) get a ticket, {silent} stay silent.",
+    "routingError": "Routing problem: {printers} got a ticket although none of its categories are in the order.",
+    "prints": "Prints: {items}",
+    "preview": "Preview ticket",
+    "hidePreview": "Hide preview",
+    "printThis": "Print this ticket",
+    "printAllDialog": "Print all {count} tickets (one dialog each)",
+    "status": {
+      "printed": "Printed",
+      "warning": "Printed — check printer",
+      "not-needed": "Not needed",
+      "skipped": "Not on this computer",
+      "failed": "Failed",
+      "ready": "Ready to print"
+    },
+    "notNeeded": {
+      "NO_MATCHING_ITEMS": "No items from its categories in this order, so it does not print.",
+      "OTHER_CHANNEL": "Set to print other order channels only.",
+      "INACTIVE": "Switched off in the dashboard."
+    }
   }
 }

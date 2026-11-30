@@ -227,6 +227,18 @@ export function sampleOrder(): PrintableOrder {
 // Rendering
 // ---------------------------------------------------------------------------
 
+/**
+ * The order lines a printer prints. A category station prints only the lines
+ * whose category is assigned to it, and nothing at all when it has no
+ * categories (it used to print every line then). Every other printer prints
+ * the whole order.
+ */
+export function stationLines(printer: PrinterDto, order: PrintableOrder): PrintableOrder['lines'] {
+  if (printer.role !== 'KITCHEN_BY_CATEGORY') return order.lines;
+  if (printer.categoryIds.length === 0) return [];
+  return linesFor(order, printer.categoryIds);
+}
+
 export function blocksFor(
   printer: PrinterDto,
   kind: ReceiptKind,
@@ -235,11 +247,10 @@ export function blocksFor(
 ): ReceiptBlock[] {
   return buildReceipt({
     kind,
-    order,
+    order: { ...order, lines: stationLines(printer, order) },
     store: storeInfo(settings),
     template: printer.template,
     labels: receiptLabels(order.taxRate ?? settings?.taxRate ?? null),
-    categoryIds: printer.role === 'KITCHEN_BY_CATEGORY' ? printer.categoryIds : [],
   });
 }
 
@@ -372,19 +383,103 @@ export function resetPrintCaches(): void {
   recentJobs.clear();
 }
 
+/** Why a configured printer does not take part in a print run. */
+export type NotNeededReason =
+  /** Category station: none of the order's items belong to its categories. */
+  | 'NO_MATCHING_ITEMS'
+  /** The printer is limited to other order channels (POS, website, Talabat). */
+  | 'OTHER_CHANNEL'
+  /** Switched off in the dashboard. */
+  | 'INACTIVE';
+
+export interface PlannedTicket {
+  job: PrintJobKind;
+  printer: PrinterDto;
+  blocks: ReceiptBlock[];
+  /** Names of the order lines on this ticket (empty for reports). */
+  items: string[];
+}
+
+export interface PrintPlan {
+  tickets: PlannedTicket[];
+  notNeeded: Array<{ job: PrintJobKind; printer: PrinterDto; reason: NotNeededReason }>;
+}
+
+/**
+ * Decides, for every job and every configured printer, whether the printer
+ * prints and exactly what. The single routing rule for live printing and the
+ * dashboard's all-printers test:
+ * - only printers whose role takes the job, that are active and that accept
+ *   the order's channel;
+ * - a category station prints only when at least one item matches its
+ *   categories, and then only those items, so it never feeds an empty slip;
+ * - receipt, dispatch and "all items" printers get the whole order.
+ */
+export function planPrintRun(
+  jobs: readonly PrintJob[],
+  printers: readonly PrinterDto[],
+  settings: SettingsDto | null | undefined,
+): PrintPlan {
+  const plan: PrintPlan = { tickets: [], notNeeded: [] };
+  for (const { job, order, shift } of jobs) {
+    for (const printer of printers) {
+      if (!ROLES_FOR_JOB[job].includes(printer.role)) continue;
+      if (!printer.isActive) {
+        plan.notNeeded.push({ job, printer, reason: 'INACTIVE' });
+        continue;
+      }
+      if (job === 'SHIFT_Z_REPORT') {
+        if (shift) plan.tickets.push({ job, printer, blocks: zReportBlocks(shift, settings), items: [] });
+        continue;
+      }
+      if (!order) continue;
+      if (printer.channels.length > 0 && !printer.channels.includes(order.channel)) {
+        plan.notNeeded.push({ job, printer, reason: 'OTHER_CHANNEL' });
+        continue;
+      }
+      const lines = stationLines(printer, order);
+      if (lines.length === 0) {
+        plan.notNeeded.push({ job, printer, reason: 'NO_MATCHING_ITEMS' });
+        continue;
+      }
+      plan.tickets.push({
+        job,
+        printer,
+        blocks: blocksFor(printer, KIND_FOR_JOB[job], order, settings),
+        items: lines.map((line) => (line.quantity > 1 ? `${line.quantity}× ${line.name}` : line.name)),
+      });
+    }
+  }
+  return plan;
+}
+
+/** The printers that print `job` for `order`. */
 export function printersForJob(
   job: PrintJobKind,
   printers: readonly PrinterDto[],
   order: PrintableOrder | null,
 ): PrinterDto[] {
-  return printers.filter((printer) => {
-    if (!printer.isActive || !ROLES_FOR_JOB[job].includes(printer.role)) return false;
-    if (order && printer.channels.length > 0 && !printer.channels.includes(order.channel)) return false;
-    if (order && printer.role === 'KITCHEN_BY_CATEGORY') {
-      return linesFor(order, printer.categoryIds).length > 0;
-    }
-    return true;
-  });
+  return planPrintRun([{ job, order: order ?? undefined }], printers, null).tickets.map(
+    (ticket) => ticket.printer,
+  );
+}
+
+/**
+ * The jobs a new order prints: kitchen tickets for the stations, the customer
+ * receipt, and the delivery dispatch slip for deliveries. Used by the till
+ * for its own orders and for website orders, and by the all-printers test.
+ */
+export function jobsForOrder(
+  order: PrintableOrder,
+  options: { kitchen: boolean; receipts: boolean; kitchenOrder?: PrintableOrder },
+): PrintJob[] {
+  const jobs: PrintJob[] = [];
+  if (options.kitchen) jobs.push({ job: 'KITCHEN', order: options.kitchenOrder ?? order });
+  if (options.receipts) {
+    jobs.push({ job: 'CUSTOMER_RECEIPT', order });
+    if (order.type === 'DELIVERY') jobs.push({ job: 'DELIVERY_DISPATCH', order });
+  }
+  return jobs;
 }
 
 /**
@@ -448,35 +543,24 @@ export async function dispatchJobs(params: {
   const results = new Map<PrintJobKind, DispatchResult>();
   const tasks: Array<{ job: PrintJobKind; printer: PrinterDto; blocks: ReceiptBlock[] }> = [];
 
-  for (const { job, order, shift } of jobs) {
-    const result: DispatchResult = {
+  for (const { job, order } of jobs) {
+    results.set(job, {
       sent: [],
       failed: [],
       skipped: [],
       warnings: [],
-      unrouted: [],
+      unrouted: job === 'KITCHEN' && order ? unroutedKitchenLines(printers, order).map((line) => line.name) : [],
       noRoute: false,
-    };
-    results.set(job, result);
-    if (job === 'KITCHEN' && order) {
-      result.unrouted = unroutedKitchenLines(printers, order).map((line) => line.name);
+    });
+  }
+  for (const ticket of planPrintRun(jobs, printers, settings).tickets) {
+    const { job, printer, blocks } = ticket;
+    if (blocks.length === 0) continue;
+    if (dedupeKey && !claimJob(`${dedupeKey}|${job}|${printer.id}`)) {
+      results.get(job)!.sent.push(printer.name); // already printed for this run
+      continue;
     }
-    for (const printer of printersForJob(job, printers, order ?? null)) {
-      const blocks =
-        job === 'SHIFT_Z_REPORT'
-          ? shift
-            ? zReportBlocks(shift, settings)
-            : []
-          : order
-            ? blocksFor(printer, KIND_FOR_JOB[job], order, settings)
-            : [];
-      if (blocks.length === 0) continue;
-      if (dedupeKey && !claimJob(`${dedupeKey}|${job}|${printer.id}`)) {
-        result.sent.push(printer.name); // already printed for this run
-        continue;
-      }
-      tasks.push({ job, printer, blocks });
-    }
+    tasks.push({ job, printer, blocks });
   }
 
   if (tasks.length > 0) {

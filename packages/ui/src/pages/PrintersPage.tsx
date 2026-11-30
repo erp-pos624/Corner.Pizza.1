@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Pencil, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
+import { Loader2, Pencil, PlayCircle, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import {
   FONT_SCALES,
@@ -17,6 +17,7 @@ import {
   type ReceiptTemplate,
 } from '@posshope/shared';
 import { DeviceSummaryCard } from '../components/device/DeviceSetupWizard';
+import { PrintServiceTest } from '../components/printers/PrintServiceTest';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
@@ -114,6 +115,7 @@ export function PrintersPage(): ReactElement {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<PrinterDto | null>(null);
   const [creating, setCreating] = useState(false);
+  const [testingAll, setTestingAll] = useState(false);
   const [removing, setRemoving] = useState<PrinterDto | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
 
@@ -189,10 +191,18 @@ export function PrintersPage(): ReactElement {
             <CardTitle>{t('printers.title')}</CardTitle>
             <CardDescription>{t('printers.description')}</CardDescription>
           </div>
-          <Button size="sm" onClick={() => setCreating(true)}>
-            <Plus className="h-3.5 w-3.5" />
-            {t('printers.add')}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {printers.length > 0 ? (
+              <Button size="sm" variant="outline" onClick={() => setTestingAll(true)}>
+                <PlayCircle className="h-3.5 w-3.5" />
+                {t('printers.testAll')}
+              </Button>
+            ) : null}
+            <Button size="sm" onClick={() => setCreating(true)}>
+              <Plus className="h-3.5 w-3.5" />
+              {t('printers.add')}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="space-y-3">
           {!canPrintSilently() ? (
@@ -269,6 +279,13 @@ export function PrintersPage(): ReactElement {
       </Card>
 
       {canPrintSilently() ? <RecentJobsCard /> : null}
+
+      <PrintServiceTest
+        open={testingAll}
+        onOpenChange={setTestingAll}
+        printers={printers}
+        settings={settingsQuery.data}
+      />
 
       <PrinterEditor
         open={creating || editing !== null}
