@@ -167,7 +167,9 @@ export function buildReceipt(options: BuildOptions): ReceiptBlock[] {
 
   const title =
     kind === 'KITCHEN' ? labels.kitchenTicket : kind === 'DISPATCH' ? labels.dispatchTicket : labels.receipt;
-  blocks.push({ kind: 'divider' });
+  // The divider separates a header from the title. A ticket without a header
+  // (kitchen stations) starts with the title itself, at the top of the slip.
+  if (blocks.length > 0) blocks.push({ kind: 'divider' });
   blocks.push({ kind: 'text', text: title, align: 'center', bold: true, size: 'md' });
   blocks.push({
     kind: 'text',
@@ -360,7 +362,7 @@ body > div { margin: 0; padding: 0.25mm 0; }
 .row .r { text-align: end; white-space: nowrap; }
 hr { border: 0; border-top: 2px dashed #000; margin: 1.2mm 0; }
 .logo { display: block; margin: 0 auto 0.5mm; max-width: 24mm; max-height: 16mm; }
-body > :first-child { margin-top: 0; padding-top: 0; }
+body > :first-child { margin-top: 0; padding-top: 0; line-height: 1.05; }
 .qr svg { width: 26mm; height: 26mm; margin-top: 1.5mm; }
 </style></head><body>${body}</body></html>`;
 }

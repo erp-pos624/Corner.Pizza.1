@@ -9,10 +9,10 @@
  * the system print dialog.
  */
 import type {
-  KitchenOrderDto,
   LocalPrinterInfo,
   OrderDto,
   PrintLogEntry,
+  PrintResult,
   PrinterDto,
   PrinterRole,
   SettingsDto,
@@ -20,6 +20,7 @@ import type {
 } from '@posshope/shared';
 import { CORNER_LOGO_DATA_URL } from '../assets/corner-logo-data';
 import { translate } from '../i18n/dictionaries';
+import { api } from './api';
 import { getBridge, hasBridge } from './bridge';
 import {
   displayOrderNumber,
@@ -150,44 +151,6 @@ export function printableFromOrder(
   };
 }
 
-export function printableFromKitchen(order: KitchenOrderDto): PrintableOrder {
-  return {
-    orderNumber: displayOrderNumber(order),
-    invoiceNumber: null,
-    createdAt: order.createdAt,
-    type: order.type,
-    channel: order.channel,
-    externalRef: order.externalRef ?? null,
-    tableNumber: order.tableNumber,
-    cashierName: null,
-    customerName: null,
-    customerPhone: null,
-    customerAddress: null,
-    notes: order.notes,
-    lines: order.items.map((item) => ({
-      name: item.name,
-      sizeName: item.sizeName,
-      quantity: item.quantity,
-      toppings: item.toppings,
-      note: item.specialInstructions,
-      lineTotal: null,
-      categoryId: item.categoryId ?? null,
-    })),
-    subtotal: null,
-    discount: null,
-    discountLabel: null,
-    tax: null,
-    taxIncluded: null,
-    taxRate: null,
-    deliveryFee: null,
-    total: null,
-    payments: [],
-    changeDue: null,
-    paymentNote: null,
-  };
-}
-
-/** A realistic order for previews and test prints. */
 export function sampleOrder(): PrintableOrder {
   return {
     orderNumber: '10042',
@@ -225,6 +188,18 @@ export function sampleOrder(): PrintableOrder {
 // Rendering
 // ---------------------------------------------------------------------------
 
+/**
+ * The order lines a printer prints. A category station prints only the lines
+ * whose category is assigned to it, and nothing at all when it has no
+ * categories (it used to print every line then). Every other printer prints
+ * the whole order.
+ */
+export function stationLines(printer: PrinterDto, order: PrintableOrder): PrintableOrder['lines'] {
+  if (printer.role !== 'KITCHEN_BY_CATEGORY') return order.lines;
+  if (printer.categoryIds.length === 0) return [];
+  return linesFor(order, printer.categoryIds);
+}
+
 export function blocksFor(
   printer: PrinterDto,
   kind: ReceiptKind,
@@ -233,11 +208,10 @@ export function blocksFor(
 ): ReceiptBlock[] {
   return buildReceipt({
     kind,
-    order,
+    order: { ...order, lines: stationLines(printer, order) },
     store: storeInfo(settings),
     template: printer.template,
     labels: receiptLabels(order.taxRate ?? settings?.taxRate ?? null),
-    categoryIds: printer.role === 'KITCHEN_BY_CATEGORY' ? printer.categoryIds : [],
   });
 }
 
@@ -333,82 +307,140 @@ type SendOutcome =
   | { ok: false; error: string }
   | { ok: false; skipped: string };
 
-async function sendToPrinter(
-  printer: PrinterDto,
-  blocks: ReceiptBlock[],
-  installed: InstalledPrinters | null,
-): Promise<SendOutcome> {
+/**
+ * Hands one ticket to the desktop app's print manager, which queues it for
+ * its physical printer, prints every copy and reports one PrintResult. A
+ * printer that is not installed on this computer is skipped, not failed:
+ * another computer at the restaurant may print it.
+ */
+async function sendToPrinter(printer: PrinterDto, blocks: ReceiptBlock[]): Promise<SendOutcome> {
   const bridge = printingBridge();
   if (!bridge) return { ok: false, skipped: 'This screen cannot print silently' };
+  let result: PrintResult;
   if (printer.connection === 'NETWORK') {
     if (!printer.host) return { ok: false, skipped: 'No printer IP address is set' };
-    const data = toBase64(receiptToEscPos(blocks, printer.paperWidth));
-    for (let copy = 0; copy < printer.copies; copy += 1) {
-      const result = await bridge.printRaw({ host: printer.host, port: printer.port, dataBase64: data });
-      // Never retry a raw job: the printer may already have printed part of it.
-      if (!result.ok) return { ok: false, error: result.error };
-    }
-    return { ok: true };
+    result = await bridge.printRaw({
+      host: printer.host,
+      port: printer.port,
+      dataBase64: toBase64(receiptToEscPos(blocks, printer.paperWidth)),
+      copies: printer.copies,
+    });
+  } else {
+    if (!printer.deviceName?.trim()) return { ok: false, skipped: 'No Windows printer name is set' };
+    result = await bridge.printHtml({
+      html: receiptToHtml(blocks, printer.paperWidth, printer.template.fontScale),
+      deviceName: printer.deviceName,
+      paperWidthMm: printer.paperWidth,
+      copies: printer.copies,
+    });
   }
-  const deviceName = printer.deviceName ? installed?.resolve(printer.deviceName) ?? null : null;
-  if (!deviceName) {
-    return { ok: false, skipped: `"${printer.deviceName ?? ''}" is not installed on this computer` };
-  }
-  const result = await bridge.printHtml({
-    html: receiptToHtml(blocks, printer.paperWidth, printer.template.fontScale),
-    deviceName,
-    paperWidthMm: printer.paperWidth,
-    silent: true,
-    copies: printer.copies,
-  });
-  if (!result.ok) return { ok: false, error: result.error };
-  return result.warning ? { ok: true, warning: result.warning } : { ok: true };
+  if (result.ok) return result.warning ? { ok: true, warning: result.warning } : { ok: true };
+  if (result.code === 'NOT_INSTALLED' || result.code === 'UNAVAILABLE') return { ok: false, skipped: result.error };
+  return { ok: false, error: result.error };
 }
 
-/** Windows printers on this computer, matched by name regardless of letter case. */
-interface InstalledPrinters {
-  resolve: (name: string) => string | null;
-}
-
-const INSTALLED_TTL_MS = 30_000;
-let installedCache: { at: number; value: Promise<InstalledPrinters | null> } | null = null;
-
-/** One lookup per 30 s instead of one per print job. */
-function installedPrinters(): Promise<InstalledPrinters | null> {
-  const bridge = printingBridge();
-  if (!bridge) return Promise.resolve(null);
-  const now = Date.now();
-  if (installedCache && now - installedCache.at < INSTALLED_TTL_MS) return installedCache.value;
-  const value = bridge
-    .listPrinters()
-    .then((list) => {
-      const byName = new Map(list.map((printer) => [printer.name.trim().toLowerCase(), printer.name]));
-      return { resolve: (name: string) => byName.get(name.trim().toLowerCase()) ?? null };
-    })
-    .catch(() => ({ resolve: () => null }));
-  installedCache = { at: now, value };
-  return value;
-}
-
-/** Test hook: forget the cached printer list. */
+/** Test hook: forget which orders were already printed. */
 export function resetPrintCaches(): void {
-  installedCache = null;
   recentJobs.clear();
 }
 
+/** Why a configured printer does not take part in a print run. */
+export type NotNeededReason =
+  /** Category station: none of the order's items belong to its categories. */
+  | 'NO_MATCHING_ITEMS'
+  /** The printer is limited to other order channels (POS, website, Talabat). */
+  | 'OTHER_CHANNEL'
+  /** Switched off in the dashboard. */
+  | 'INACTIVE';
+
+export interface PlannedTicket {
+  job: PrintJobKind;
+  printer: PrinterDto;
+  blocks: ReceiptBlock[];
+  /** Names of the order lines on this ticket (empty for reports). */
+  items: string[];
+}
+
+export interface PrintPlan {
+  tickets: PlannedTicket[];
+  notNeeded: Array<{ job: PrintJobKind; printer: PrinterDto; reason: NotNeededReason }>;
+}
+
+/**
+ * Decides, for every job and every configured printer, whether the printer
+ * prints and exactly what. The single routing rule for live printing and the
+ * dashboard's all-printers test:
+ * - only printers whose role takes the job, that are active and that accept
+ *   the order's channel;
+ * - a category station prints only when at least one item matches its
+ *   categories, and then only those items, so it never feeds an empty slip;
+ * - receipt, dispatch and "all items" printers get the whole order.
+ */
+export function planPrintRun(
+  jobs: readonly PrintJob[],
+  printers: readonly PrinterDto[],
+  settings: SettingsDto | null | undefined,
+): PrintPlan {
+  const plan: PrintPlan = { tickets: [], notNeeded: [] };
+  for (const { job, order, shift } of jobs) {
+    for (const printer of printers) {
+      if (!ROLES_FOR_JOB[job].includes(printer.role)) continue;
+      if (!printer.isActive) {
+        plan.notNeeded.push({ job, printer, reason: 'INACTIVE' });
+        continue;
+      }
+      if (job === 'SHIFT_Z_REPORT') {
+        if (shift) plan.tickets.push({ job, printer, blocks: zReportBlocks(shift, settings), items: [] });
+        continue;
+      }
+      if (!order) continue;
+      if (printer.channels.length > 0 && !printer.channels.includes(order.channel)) {
+        plan.notNeeded.push({ job, printer, reason: 'OTHER_CHANNEL' });
+        continue;
+      }
+      const lines = stationLines(printer, order);
+      if (lines.length === 0) {
+        plan.notNeeded.push({ job, printer, reason: 'NO_MATCHING_ITEMS' });
+        continue;
+      }
+      plan.tickets.push({
+        job,
+        printer,
+        blocks: blocksFor(printer, KIND_FOR_JOB[job], order, settings),
+        items: lines.map((line) => (line.quantity > 1 ? `${line.quantity}× ${line.name}` : line.name)),
+      });
+    }
+  }
+  return plan;
+}
+
+/** The printers that print `job` for `order`. */
 export function printersForJob(
   job: PrintJobKind,
   printers: readonly PrinterDto[],
   order: PrintableOrder | null,
 ): PrinterDto[] {
-  return printers.filter((printer) => {
-    if (!printer.isActive || !ROLES_FOR_JOB[job].includes(printer.role)) return false;
-    if (order && printer.channels.length > 0 && !printer.channels.includes(order.channel)) return false;
-    if (order && printer.role === 'KITCHEN_BY_CATEGORY') {
-      return linesFor(order, printer.categoryIds).length > 0;
-    }
-    return true;
-  });
+  return planPrintRun([{ job, order: order ?? undefined }], printers, null).tickets.map(
+    (ticket) => ticket.printer,
+  );
+}
+
+/**
+ * The jobs a new order prints: kitchen tickets for the stations, the customer
+ * receipt, and the delivery dispatch slip for deliveries. Used by the till
+ * for its own orders and for website orders, and by the all-printers test.
+ */
+export function jobsForOrder(
+  order: PrintableOrder,
+  options: { kitchen: boolean; receipts: boolean; kitchenOrder?: PrintableOrder },
+): PrintJob[] {
+  const jobs: PrintJob[] = [];
+  if (options.kitchen) jobs.push({ job: 'KITCHEN', order: options.kitchenOrder ?? order });
+  if (options.receipts) {
+    jobs.push({ job: 'CUSTOMER_RECEIPT', order });
+    if (order.type === 'DELIVERY') jobs.push({ job: 'DELIVERY_DISPATCH', order });
+  }
+  return jobs;
 }
 
 /**
@@ -443,22 +475,42 @@ export interface PrintJob {
  * re-render or a retry of the same order never feeds a second sheet.
  */
 const DEDUPE_MS = 120_000;
-const recentJobs = new Map<string, number>();
+/**
+ * Tickets of the last two minutes, keyed by run (order), job and printer, with
+ * the outcome of the one attempt that printed them. A second dispatch of the
+ * same run (the till and the kitchen screen on one computer, a double click)
+ * shares that attempt instead of printing again, and reports its real outcome,
+ * not "printed" while the first attempt may still fail. A ticket that failed
+ * or was skipped is released at once so it can be printed again.
+ */
+const recentJobs = new Map<string, { at: number; outcome: Promise<SendOutcome> }>();
 
-function claimJob(key: string): boolean {
+function sendOnce(key: string | null, send: () => Promise<SendOutcome>): Promise<SendOutcome> {
+  if (!key) return send();
   const now = Date.now();
-  for (const [entry, at] of recentJobs) if (now - at > DEDUPE_MS) recentJobs.delete(entry);
-  if (recentJobs.has(key)) return false;
-  recentJobs.set(key, now);
-  return true;
+  for (const [entry, value] of recentJobs) if (now - value.at > DEDUPE_MS) recentJobs.delete(entry);
+  const existing = recentJobs.get(key);
+  if (existing) return existing.outcome;
+  const outcome = send().then(
+    (result) => {
+      if (!result.ok) recentJobs.delete(key);
+      return result;
+    },
+    (error: unknown) => {
+      recentJobs.delete(key);
+      throw error;
+    },
+  );
+  recentJobs.set(key, { at: now, outcome });
+  return outcome;
 }
 
 /**
- * Sends every job to every matching printer. Each printer gets blocks built
- * from its own saved template and, for category printers, only its own
- * categories' lines. Jobs are handed to the desktop app in order (kitchen
- * first, then the receipt); it prints Windows jobs strictly one after another,
- * because simultaneous silent prints dropped all but the last ticket.
+ * Sends every job to every matching printer (see planPrintRun). Each printer
+ * gets blocks built from its own saved template and, for category printers,
+ * only its own categories' lines. All tickets go to the desktop app at once;
+ * its print manager keeps one queue per printer and hands Windows tickets to
+ * the spooler one at a time (simultaneous hand-offs dropped tickets in 0.2.0).
  * Printer settings are only read, never changed.
  */
 export async function dispatchJobs(params: {
@@ -472,41 +524,30 @@ export async function dispatchJobs(params: {
   const results = new Map<PrintJobKind, DispatchResult>();
   const tasks: Array<{ job: PrintJobKind; printer: PrinterDto; blocks: ReceiptBlock[] }> = [];
 
-  for (const { job, order, shift } of jobs) {
-    const result: DispatchResult = {
+  for (const { job, order } of jobs) {
+    results.set(job, {
       sent: [],
       failed: [],
       skipped: [],
       warnings: [],
-      unrouted: [],
+      unrouted: job === 'KITCHEN' && order ? unroutedKitchenLines(printers, order).map((line) => line.name) : [],
       noRoute: false,
-    };
-    results.set(job, result);
-    if (job === 'KITCHEN' && order) {
-      result.unrouted = unroutedKitchenLines(printers, order).map((line) => line.name);
-    }
-    for (const printer of printersForJob(job, printers, order ?? null)) {
-      const blocks =
-        job === 'SHIFT_Z_REPORT'
-          ? shift
-            ? zReportBlocks(shift, settings)
-            : []
-          : order
-            ? blocksFor(printer, KIND_FOR_JOB[job], order, settings)
-            : [];
-      if (blocks.length === 0) continue;
-      if (dedupeKey && !claimJob(`${dedupeKey}|${job}|${printer.id}`)) {
-        result.sent.push(printer.name); // already printed for this run
-        continue;
-      }
-      tasks.push({ job, printer, blocks });
-    }
+    });
+  }
+  for (const ticket of planPrintRun(jobs, printers, settings).tickets) {
+    const { job, printer, blocks } = ticket;
+    if (blocks.length > 0) tasks.push({ job, printer, blocks });
   }
 
   if (tasks.length > 0) {
-    const installed = await installedPrinters();
+    // Every ticket is handed over at once; the desktop app queues each one for
+    // its own printer.
     const outcomes = await Promise.allSettled(
-      tasks.map((task) => sendToPrinter(task.printer, task.blocks, installed)),
+      tasks.map((task) =>
+        sendOnce(dedupeKey ? `${dedupeKey}|${task.job}|${task.printer.id}` : null, () =>
+          sendToPrinter(task.printer, task.blocks),
+        ),
+      ),
     );
     outcomes.forEach((outcome, index) => {
       const { job, printer } = tasks[index]!;
@@ -555,8 +596,7 @@ export async function testPrint(
       ? 'DISPATCH'
       : 'CUSTOMER';
   const blocks = blocksFor({ ...printer, role: printer.role === 'KITCHEN_BY_CATEGORY' ? 'KITCHEN_ALL' : printer.role }, kind, sampleOrder(), settings);
-  installedCache = null; // a printer may have just been installed
-  const outcome = await sendToPrinter(printer, blocks, await installedPrinters());
+  const outcome = await sendToPrinter(printer, blocks);
   if (outcome.ok) return { ok: true };
   if ('skipped' in outcome) {
     // Not reachable silently from here (browser, or printer on another PC).
@@ -616,4 +656,56 @@ export async function recentPrintJobs(): Promise<PrintLogEntry[]> {
 
 export function canPrintSilently(): boolean {
   return printingBridge() !== null;
+}
+
+/* ------------------------------------------------------------------------
+ * Printing the screen through the system print dialog: the invoice viewer,
+ * the KDS ticket button, and the kitchen ticket on a computer without silent
+ * station printers. Station tickets never use this route.
+ * --------------------------------------------------------------------- */
+
+const ACTIVE_ATTR = 'data-print-active';
+const ISOLATED_CLASS = 'print-isolated';
+const MM_PER_PX = 25.4 / 96;
+
+/** Page height for a receipt of `heightPx` CSS pixels, with a small tail. */
+export function receiptPageHeightMm(heightPx: number): number {
+  return Math.max(Math.ceil(heightPx * MM_PER_PX) + 4, 40);
+}
+
+/**
+ * Prints only `root` through the system print dialog.
+ *
+ * The app used to print its whole window with everything except the receipt
+ * made invisible. Invisible content still takes up space, so a tall screen
+ * paginated into several blank pages ("pages 1-4"). Here the rest of the page
+ * is removed from layout for the print (see `.print-isolated` in index.css),
+ * and for thermal paper the page is sized to the receipt so it comes out as
+ * one receipt-length page.
+ */
+export async function printElement(
+  root: HTMLElement | null,
+  options: { paperWidthMm?: number } = {},
+): Promise<PrintResult> {
+  if (!root) return api.print();
+  const html = document.documentElement;
+  let pageStyle: HTMLStyleElement | null = null;
+  let pageSize: { widthMm: number; heightMm: number } | undefined;
+
+  root.setAttribute(ACTIVE_ATTR, '');
+  html.classList.add(ISOLATED_CLASS);
+  if (options.paperWidthMm) {
+    const heightMm = receiptPageHeightMm(root.scrollHeight);
+    pageSize = { widthMm: options.paperWidthMm, heightMm };
+    pageStyle = document.createElement('style');
+    pageStyle.textContent = `@page { size: ${options.paperWidthMm}mm ${heightMm}mm; margin: 0; }`;
+    document.head.appendChild(pageStyle);
+  }
+  try {
+    return await api.print(pageSize ? { pageSize } : undefined);
+  } finally {
+    root.removeAttribute(ACTIVE_ATTR);
+    html.classList.remove(ISOLATED_CLASS);
+    pageStyle?.remove();
+  }
 }

@@ -130,6 +130,18 @@ describe('customer receipt', () => {
 });
 
 describe('kitchen ticket', () => {
+  it('starts with the title at the very top of the slip, with no divider above it', () => {
+    const blocks = buildReceipt({ kind: 'KITCHEN', order: order(), store, template: defaultTemplateFor('KITCHEN_ALL'), labels });
+    expect(blocks[0]).toMatchObject({ kind: 'text', text: 'KITCHEN COPY' });
+  });
+
+  it('keeps the divider between a header and the title', () => {
+    const blocks = buildReceipt({ kind: 'CUSTOMER', order: order(), store, template: defaultTemplateFor('CUSTOMER_RECEIPT'), labels });
+    const divider = blocks.findIndex((block) => block.kind === 'divider');
+    expect(divider).toBeGreaterThan(0);
+    expect(blocks[divider + 1]).toMatchObject({ kind: 'text', text: 'RECEIPT' });
+  });
+
   it('hides every price by default', () => {
     const text = textOf(
       buildReceipt({ kind: 'KITCHEN', order: order(), store, template: defaultTemplateFor('KITCHEN_ALL'), labels }),

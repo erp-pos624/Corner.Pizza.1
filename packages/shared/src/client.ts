@@ -102,13 +102,14 @@ export interface SessionState {
   permissions: string[];
 }
 
+/**
+ * Printing the screen the user is looking at through the system print dialog
+ * (invoices, kitchen tickets on the KDS). Station tickets never use this:
+ * they go through `PrintingBridge.printHtml` / `printRaw`.
+ */
 export interface PrintOptions {
-  /** Open the OS print dialog (default). Silent printing is desktop-only. */
-  silent?: boolean;
   /** Print CSS backgrounds/graphics. Desktop-only; browsers follow user settings. */
   printBackground?: boolean;
-  /** Target printer when `silent` is true. Desktop-only. */
-  deviceName?: string;
   /** Language for print failure messages. */
   language?: Language;
   /**
@@ -119,20 +120,41 @@ export interface PrintOptions {
   pageSize?: { widthMm: number; heightMm: number };
 }
 
+/**
+ * Why a print job failed. One set of codes for every printer and route:
+ * - NOT_INSTALLED: the Windows printer is not on this computer (another
+ *   computer may print it, so stations report it as skipped, not failed).
+ * - UNAVAILABLE: this screen cannot print silently (browser).
+ * - INVALID_JOB: the job itself is unusable (empty, too large, bad address).
+ * - EMPTY_TICKET: the ticket has no content or rendered blank; nothing printed.
+ * - TIMEOUT: the printer or driver did not respond in time.
+ * - CANCELLED: the user closed the print dialog.
+ * - PRINT_FAILED: the driver, spooler or network printer refused the job.
+ */
+export type PrintErrorCode =
+  | 'NOT_INSTALLED'
+  | 'UNAVAILABLE'
+  | 'INVALID_JOB'
+  | 'EMPTY_TICKET'
+  | 'TIMEOUT'
+  | 'CANCELLED'
+  | 'PRINT_FAILED';
+
 export type PrintResult =
   /** `warning`: the job was handed to Windows but the printer reports a problem (e.g. offline). */
-  { ok: true; warning?: string } | { ok: false; cancelled: boolean; error: string };
+  | { ok: true; warning?: string }
+  | { ok: false; code: PrintErrorCode; cancelled: boolean; error: string };
 
 /** One print job on this computer, newest first in `recentJobs()`. */
 export interface PrintLogEntry {
   at: string;
-  /** Windows printer name, or host:port for a network printer. */
+  /** Windows printer name, host:port for a network printer, or "print dialog". */
   target: string;
-  kind: 'windows' | 'network';
+  kind: 'windows' | 'network' | 'dialog';
   ok: boolean;
   error: string | null;
   warning: string | null;
-  /** Time spent waiting behind earlier jobs. */
+  /** Time spent waiting behind earlier jobs for the same printer. */
   waitedMs: number;
   /** Time the job itself took. */
   ranMs: number;
@@ -147,23 +169,25 @@ export interface LocalPrinterInfo {
   problem?: string | null;
 }
 
+/** A station ticket for a Windows printer, printed silently. */
 export interface HtmlPrintJob {
   /** Self-contained HTML document (inline styles, data: images only). */
   html: string;
-  /** Windows printer name; omitted opens the system dialog. */
-  deviceName?: string;
+  /** Windows printer name as saved in the dashboard (letter case is ignored). */
+  deviceName: string;
   /** Roll width in millimetres (58 or 80). */
   paperWidthMm: number;
-  silent: boolean;
   copies?: number;
 }
 
+/** A station ticket for a network (ESC/POS, port 9100) printer. */
 export interface RawPrintJob {
   /** Printer on the restaurant LAN (private IPv4 address or hostname). */
   host: string;
   port: number;
   /** ESC/POS bytes, base64 encoded. */
   dataBase64: string;
+  copies?: number;
 }
 
 /** Desktop-only printer access; absent in the browser build. */

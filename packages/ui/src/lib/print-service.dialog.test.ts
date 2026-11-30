@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PrintOptions } from '@posshope/shared';
 import { setBridge } from './bridge';
-import { printElement, receiptPageHeightMm } from './print-dialog';
+import { printElement, receiptPageHeightMm } from './print-service';
 
 afterEach(() => setBridge(null));
 

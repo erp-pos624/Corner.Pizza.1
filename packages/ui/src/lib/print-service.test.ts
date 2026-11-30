@@ -110,7 +110,20 @@ function installBridge(options: { installed?: string[] } = {}): void {
           isDefault: false,
         })),
       ),
+      // Like the desktop print manager: the Windows printer must be installed
+      // here (letter case ignored), otherwise the job comes back NOT_INSTALLED.
       printHtml: vi.fn(async (job: HtmlPrintJob) => {
+        const installed = (options.installed ?? ['XP-80C Cashier', 'XP-80C Pizza']).map((name) =>
+          name.toLowerCase(),
+        );
+        if (!installed.includes(job.deviceName.trim().toLowerCase())) {
+          return {
+            ok: false as const,
+            code: 'NOT_INSTALLED' as const,
+            cancelled: false,
+            error: `Printer "${job.deviceName}" is not installed on this computer`,
+          };
+        }
         htmlJobs.push(job);
         return { ok: true as const };
       }),
@@ -201,6 +214,48 @@ describe('station dispatch for a new order', () => {
     expect(rawJobs).toHaveLength(1);
   });
 
+  it('reports the real outcome to a repeat dispatch, and lets a failed ticket print again', async () => {
+    let attempts = 0;
+    setBridge({
+      printing: {
+        listPrinters: async () => [],
+        printHtml: async () => {
+          attempts += 1;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return attempts === 1
+            ? {
+                ok: false as const,
+                code: 'PRINT_FAILED' as const,
+                cancelled: false,
+                error: 'Paper out',
+              }
+            : { ok: true as const };
+        },
+        printRaw: async () => ({ ok: true as const }),
+      },
+    } as never);
+    const run = () =>
+      dispatchJobs({
+        jobs: [{ job: 'CUSTOMER_RECEIPT', order: order() }],
+        printers: stations,
+        settings: null,
+        dedupeKey: 'order-2',
+      });
+    // Two dispatches of the same order at once share one attempt and both see it fail.
+    const [first, second] = await Promise.all([run(), run()]);
+    expect(attempts).toBe(1);
+    expect(first.get('CUSTOMER_RECEIPT')?.failed).toEqual([
+      { printer: 'cashier', error: 'Paper out' },
+    ]);
+    expect(second.get('CUSTOMER_RECEIPT')?.failed).toEqual([
+      { printer: 'cashier', error: 'Paper out' },
+    ]);
+    // The failed ticket is not locked: the next dispatch prints it.
+    const retry = await run();
+    expect(attempts).toBe(2);
+    expect(retry.get('CUSTOMER_RECEIPT')?.sent).toEqual(['cashier']);
+  });
+
   it('matches the saved Windows printer name regardless of letter case', async () => {
     installBridge({ installed: ['xp-80c cashier', 'XP-80C PIZZA'] });
     const results = await dispatchJobs({
@@ -209,7 +264,9 @@ describe('station dispatch for a new order', () => {
       settings: null,
     });
     expect(results.get('CUSTOMER_RECEIPT')?.sent).toEqual(['cashier']);
-    expect(htmlJobs[0]?.deviceName).toBe('xp-80c cashier');
+    // The till sends the name as saved in the dashboard; the desktop print
+    // manager matches it to the installed printer (see manager.test.ts).
+    expect(htmlJobs[0]?.deviceName).toBe('XP-80C Cashier');
   });
 
   it('reports a station whose printer is not installed on this computer', async () => {
@@ -222,7 +279,7 @@ describe('station dispatch for a new order', () => {
     const kitchenResult = results.get('KITCHEN')!;
     expect(kitchenResult.sent).toEqual(['kitchen']);
     expect(kitchenResult.skipped).toEqual([
-      { printer: 'pizza line', reason: '"XP-80C Pizza" is not installed on this computer' },
+      { printer: 'pizza line', reason: 'Printer "XP-80C Pizza" is not installed on this computer' },
     ]);
     expect(kitchenResult.noRoute).toBe(false);
   });
@@ -236,7 +293,12 @@ describe('station dispatch for a new order', () => {
         ],
         printHtml: async (job: HtmlPrintJob) =>
           job.deviceName === 'XP-80C Pizza'
-            ? { ok: false as const, cancelled: false, error: 'Paper out' }
+            ? {
+                ok: false as const,
+                code: 'PRINT_FAILED' as const,
+                cancelled: false,
+                error: 'Paper out',
+              }
             : { ok: true as const },
         printRaw: async () => {
           throw new Error('socket closed');

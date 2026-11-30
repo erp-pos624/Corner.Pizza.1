@@ -5,23 +5,13 @@ import { join } from 'node:path';
 import { ApiClient } from './main/api-client.js';
 import { SessionStore } from './main/session.js';
 import { Outbox } from './main/outbox.js';
-import {
-  configurePrintLog,
-  listPrinters,
-  printHtml,
-  printRaw,
-  recentPrintJobs,
-} from './main/printing.js';
+import { registerPrintingIpc } from './main/printing/index.js';
 import type {
   ApiRequestPayload,
   AppInfo,
   ChangePasswordPayload,
-  HtmlPrintJob,
   LoginPayload,
   OutboxEnqueueInput,
-  PrintOptions,
-  PrintResult,
-  RawPrintJob,
   SessionState,
 } from './shared/ipc.js';
 import { IPC } from './shared/ipc.js';
@@ -309,49 +299,6 @@ function registerIpcHandlers(): void {
     }
   });
 
-  // Label printing. The renderer lays the labels out in the DOM (hidden by
-  // print CSS) and delegates the actual print job to Chromium; we never fake a
-  // print. The callback reports success, an explicit cancellation, or a
-  // failure so the UI can react appropriately.
-  ipcMain.handle(
-    IPC.appPrint,
-    (event: IpcMainInvokeEvent, options?: PrintOptions): Promise<PrintResult> =>
-      new Promise<PrintResult>((resolve) => {
-        event.sender.print(
-          {
-            silent: options?.silent ?? false,
-            printBackground: options?.printBackground ?? true,
-            ...(options?.deviceName ? { deviceName: options.deviceName } : {}),
-            // A receipt sized to its content prints as one page; without this
-            // the printer's default page size splits it ("pages 1-4").
-            ...(options?.pageSize &&
-            options.pageSize.widthMm > 0 &&
-            options.pageSize.heightMm > 0
-              ? {
-                  pageSize: {
-                    width: Math.round(options.pageSize.widthMm * 1000),
-                    height: Math.round(Math.min(options.pageSize.heightMm, 3000) * 1000),
-                  },
-                  margins: { marginType: 'none' as const },
-                }
-              : {}),
-          },
-          (success, failureReason) => {
-            if (success) {
-              resolve({ ok: true });
-              return;
-            }
-            const error =
-              failureReason ||
-              (options?.language === 'ar'
-                ? 'تعذر إتمام الطباعة'
-                : 'Printing could not be completed');
-            resolve({ ok: false, cancelled: /cancel/i.test(error), error });
-          },
-        );
-      }),
-  );
-
   // Offline order queue: cash orders taken without a connection.
   ipcMain.handle(IPC.outboxTakeNumber, () => outbox.takeNumber());
   ipcMain.handle(IPC.outboxEnqueue, (_event: IpcMainInvokeEvent, entry: OutboxEnqueueInput) => {
@@ -370,20 +317,12 @@ function registerIpcHandlers(): void {
     return outbox.sync(true);
   });
 
-  // Station printers: list installed printers, silent receipts, raw ESC/POS.
-  ipcMain.handle(IPC.printersList, (event: IpcMainInvokeEvent) => listPrinters(event.sender));
-  ipcMain.handle(IPC.printersPrintHtml, (event: IpcMainInvokeEvent, job: HtmlPrintJob) =>
-    printHtml(event.sender, job),
-  );
-  ipcMain.handle(IPC.printersPrintRaw, (_event: IpcMainInvokeEvent, job: RawPrintJob) =>
-    printRaw(job),
-  );
-  ipcMain.handle(IPC.printersRecentJobs, () => recentPrintJobs());
+  // All printing: station tickets, the print dialog and diagnostics.
+  registerPrintingIpc(ipcMain, IPC, join(app.getPath('userData'), 'logs', 'print-log.jsonl'));
 }
 
 void app.whenReady().then(async () => {
   app.setAppUserModelId('com.cornerpizza.pos');
-  configurePrintLog(join(app.getPath('userData'), 'logs', 'print-log.jsonl'));
   sessionStore = new SessionStore();
   apiClient = new ApiClient(
     sessionStore,
