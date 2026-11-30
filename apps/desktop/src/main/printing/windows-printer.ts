@@ -31,7 +31,10 @@ export interface WindowsPrinterOptions {
 function toPrintError(error: unknown, printer: string): PrintError {
   if (error instanceof SpoolerError) {
     if (error.win32 === 1801) {
-      return new PrintError('NOT_INSTALLED', `Printer "${printer}" is not installed on this computer`);
+      return new PrintError(
+        'NOT_INSTALLED',
+        `Printer "${printer}" is not installed on this computer`,
+      );
     }
     const reason = error.win32 !== null ? describeWin32(error.stage, error.win32) : error.message;
     return new PrintError('PRINT_FAILED', `"${printer}": ${reason}`);
@@ -58,7 +61,12 @@ export function createWindowsPrinter(options: WindowsPrinterOptions) {
      * warning while Windows holds it (it prints once the problem is fixed);
      * throws for anything that means it will not print.
      */
-    async send(printer: string, document: string, data: Buffer, signal: AbortSignal): Promise<string | null> {
+    async send(
+      printer: string,
+      document: string,
+      data: Buffer,
+      signal: AbortSignal,
+    ): Promise<string | null> {
       let jobId: number;
       try {
         jobId = await options.printAgent.print(printer, document, data);
@@ -94,7 +102,9 @@ export function createWindowsPrinter(options: WindowsPrinterOptions) {
             target: printer,
             state: 'error',
             summary: 'Not installed on this computer',
-            details: [`Windows has no printer named "${printer}". Check the name in Windows Settings → Printers.`],
+            details: [
+              `Windows has no printer named "${printer}". Check the name in Windows Settings → Printers.`,
+            ],
           };
         }
         const problem = describePrinter(state);
@@ -106,13 +116,20 @@ export function createWindowsPrinter(options: WindowsPrinterOptions) {
           state.jobs.length === 0
             ? 'Windows print queue: empty.'
             : `Windows print queue: ${state.jobs.length} job(s) waiting.`,
-          ...stuck.map(({ job, reason }) => `Job ${job.id} (${job.document || 'ticket'}) is stuck: ${reason}.`),
+          ...stuck.map(
+            ({ job, reason }) => `Job ${job.id} (${job.document || 'ticket'}) is stuck: ${reason}.`,
+          ),
         ];
         if (problem || stuck.length > 0) {
           return {
             target: printer,
-            state: problem && /offline|not installed|out of paper|cover open|jam|stopped/u.test(problem) ? 'error' : 'warning',
-            summary: problem ? problem.charAt(0).toUpperCase() + problem.slice(1) : `${stuck.length} ticket(s) stuck in the queue`,
+            state:
+              problem && /offline|not installed|out of paper|cover open|jam|stopped/u.test(problem)
+                ? 'error'
+                : 'warning',
+            summary: problem
+              ? problem.charAt(0).toUpperCase() + problem.slice(1)
+              : `${stuck.length} ticket(s) stuck in the queue`,
             details,
           };
         }
