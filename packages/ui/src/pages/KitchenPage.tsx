@@ -27,7 +27,7 @@ import { toast } from '../components/ui/toast';
 import { KitchenSkeleton } from '../components/skeletons/KitchenSkeleton';
 import { KitchenTicket } from '../components/invoice/KitchenTicket';
 import { resolveThermalPaper } from '../lib/receipt-paper';
-import { printElement } from '../lib/print-dialog';
+import { printElement } from '../lib/print-service';
 import { useI18n, type Translate, type TranslationKey } from '../i18n';
 import { api } from '../lib/api';
 import { useStationPrinting } from '../hooks/useStationPrinting';

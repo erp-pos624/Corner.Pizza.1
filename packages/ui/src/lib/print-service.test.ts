@@ -110,7 +110,20 @@ function installBridge(options: { installed?: string[] } = {}): void {
           isDefault: false,
         })),
       ),
+      // Like the desktop print manager: the Windows printer must be installed
+      // here (letter case ignored), otherwise the job comes back NOT_INSTALLED.
       printHtml: vi.fn(async (job: HtmlPrintJob) => {
+        const installed = (options.installed ?? ['XP-80C Cashier', 'XP-80C Pizza']).map((name) =>
+          name.toLowerCase(),
+        );
+        if (!installed.includes(job.deviceName.trim().toLowerCase())) {
+          return {
+            ok: false as const,
+            code: 'NOT_INSTALLED' as const,
+            cancelled: false,
+            error: `Printer "${job.deviceName}" is not installed on this computer`,
+          };
+        }
         htmlJobs.push(job);
         return { ok: true as const };
       }),
@@ -209,7 +222,9 @@ describe('station dispatch for a new order', () => {
       settings: null,
     });
     expect(results.get('CUSTOMER_RECEIPT')?.sent).toEqual(['cashier']);
-    expect(htmlJobs[0]?.deviceName).toBe('xp-80c cashier');
+    // The till sends the name as saved in the dashboard; the desktop print
+    // manager matches it to the installed printer (see manager.test.ts).
+    expect(htmlJobs[0]?.deviceName).toBe('XP-80C Cashier');
   });
 
   it('reports a station whose printer is not installed on this computer', async () => {
@@ -222,7 +237,7 @@ describe('station dispatch for a new order', () => {
     const kitchenResult = results.get('KITCHEN')!;
     expect(kitchenResult.sent).toEqual(['kitchen']);
     expect(kitchenResult.skipped).toEqual([
-      { printer: 'pizza line', reason: '"XP-80C Pizza" is not installed on this computer' },
+      { printer: 'pizza line', reason: 'Printer "XP-80C Pizza" is not installed on this computer' },
     ]);
     expect(kitchenResult.noRoute).toBe(false);
   });
@@ -236,7 +251,12 @@ describe('station dispatch for a new order', () => {
         ],
         printHtml: async (job: HtmlPrintJob) =>
           job.deviceName === 'XP-80C Pizza'
-            ? { ok: false as const, cancelled: false, error: 'Paper out' }
+            ? {
+                ok: false as const,
+                code: 'PRINT_FAILED' as const,
+                cancelled: false,
+                error: 'Paper out',
+              }
             : { ok: true as const },
         printRaw: async () => {
           throw new Error('socket closed');

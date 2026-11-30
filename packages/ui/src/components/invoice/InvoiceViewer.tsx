@@ -5,7 +5,7 @@ import type { OrderDto } from '@posshope/shared';
 import { api } from '../../lib/api';
 import { formatMoney } from '../../lib/format';
 import { resolveThermalPaper, saveThermalPaper, type ThermalPaper } from '../../lib/receipt-paper';
-import { printElement } from '../../lib/print-dialog';
+import { printElement } from '../../lib/print-service';
 import { useI18n } from '../../i18n';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';

@@ -1,5 +1,5 @@
 /**
- * A record of every station print job on this computer: which printer, how
+ * A record of every print job on this computer (stations and the print dialog): which printer, how
  * long it waited behind other jobs, how long it took and how it ended. The
  * last jobs are kept in memory for the dashboard's printer page, and every
  * job is appended to `print-log.jsonl` in the app's data folder so a missed

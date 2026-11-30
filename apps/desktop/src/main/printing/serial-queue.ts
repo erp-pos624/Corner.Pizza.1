@@ -1,13 +1,8 @@
 /**
- * Runs print jobs one at a time, in the order they were submitted.
- *
- * Chromium's silent printing on Windows is not safe to run concurrently: when
- * several hidden windows call `webContents.print()` at the same moment, the
- * earlier jobs can be dropped without an error and only the last one reaches
- * its printer. 0.2.0 sent every station job at once and only the third
- * printer (the last job of each order) printed. Every silent HTML print now
- * goes through one queue, and each job has a time limit so a stuck driver
- * cannot hold up the next ticket.
+ * A first-in, first-out queue that runs one task at a time, with a time limit
+ * per task so a stuck printer or driver cannot hold up the tasks behind it.
+ * The print manager keeps one per physical printer, plus one for the brief
+ * Windows spooler hand-off (see manager.ts).
  */
 
 export interface QueuedResult<T> {
@@ -78,18 +73,5 @@ export function createSerialQueue(defaultTimeoutMs = 45_000): SerialQueue {
       tail = job.catch(() => undefined);
       return job;
     },
-  };
-}
-
-/** One serial queue per key, e.g. one per network printer address. */
-export function createKeyedQueues(defaultTimeoutMs?: number): (key: string) => SerialQueue {
-  const queues = new Map<string, SerialQueue>();
-  return (key) => {
-    let queue = queues.get(key);
-    if (!queue) {
-      queue = createSerialQueue(defaultTimeoutMs);
-      queues.set(key, queue);
-    }
-    return queue;
   };
 }

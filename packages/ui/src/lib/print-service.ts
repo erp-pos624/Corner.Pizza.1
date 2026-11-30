@@ -13,6 +13,7 @@ import type {
   LocalPrinterInfo,
   OrderDto,
   PrintLogEntry,
+  PrintResult,
   PrinterDto,
   PrinterRole,
   SettingsDto,
@@ -20,6 +21,7 @@ import type {
 } from '@posshope/shared';
 import { CORNER_LOGO_DATA_URL } from '../assets/corner-logo-data';
 import { translate } from '../i18n/dictionaries';
+import { api } from './api';
 import { getBridge, hasBridge } from './bridge';
 import {
   displayOrderNumber,
@@ -333,66 +335,40 @@ type SendOutcome =
   | { ok: false; error: string }
   | { ok: false; skipped: string };
 
-async function sendToPrinter(
-  printer: PrinterDto,
-  blocks: ReceiptBlock[],
-  installed: InstalledPrinters | null,
-): Promise<SendOutcome> {
+/**
+ * Hands one ticket to the desktop app's print manager, which queues it for
+ * its physical printer, prints every copy and reports one PrintResult. A
+ * printer that is not installed on this computer is skipped, not failed:
+ * another computer at the restaurant may print it.
+ */
+async function sendToPrinter(printer: PrinterDto, blocks: ReceiptBlock[]): Promise<SendOutcome> {
   const bridge = printingBridge();
   if (!bridge) return { ok: false, skipped: 'This screen cannot print silently' };
+  let result: PrintResult;
   if (printer.connection === 'NETWORK') {
     if (!printer.host) return { ok: false, skipped: 'No printer IP address is set' };
-    const data = toBase64(receiptToEscPos(blocks, printer.paperWidth));
-    for (let copy = 0; copy < printer.copies; copy += 1) {
-      const result = await bridge.printRaw({ host: printer.host, port: printer.port, dataBase64: data });
-      // Never retry a raw job: the printer may already have printed part of it.
-      if (!result.ok) return { ok: false, error: result.error };
-    }
-    return { ok: true };
+    result = await bridge.printRaw({
+      host: printer.host,
+      port: printer.port,
+      dataBase64: toBase64(receiptToEscPos(blocks, printer.paperWidth)),
+      copies: printer.copies,
+    });
+  } else {
+    if (!printer.deviceName?.trim()) return { ok: false, skipped: 'No Windows printer name is set' };
+    result = await bridge.printHtml({
+      html: receiptToHtml(blocks, printer.paperWidth, printer.template.fontScale),
+      deviceName: printer.deviceName,
+      paperWidthMm: printer.paperWidth,
+      copies: printer.copies,
+    });
   }
-  const deviceName = printer.deviceName ? installed?.resolve(printer.deviceName) ?? null : null;
-  if (!deviceName) {
-    return { ok: false, skipped: `"${printer.deviceName ?? ''}" is not installed on this computer` };
-  }
-  const result = await bridge.printHtml({
-    html: receiptToHtml(blocks, printer.paperWidth, printer.template.fontScale),
-    deviceName,
-    paperWidthMm: printer.paperWidth,
-    silent: true,
-    copies: printer.copies,
-  });
-  if (!result.ok) return { ok: false, error: result.error };
-  return result.warning ? { ok: true, warning: result.warning } : { ok: true };
+  if (result.ok) return result.warning ? { ok: true, warning: result.warning } : { ok: true };
+  if (result.code === 'NOT_INSTALLED' || result.code === 'UNAVAILABLE') return { ok: false, skipped: result.error };
+  return { ok: false, error: result.error };
 }
 
-/** Windows printers on this computer, matched by name regardless of letter case. */
-interface InstalledPrinters {
-  resolve: (name: string) => string | null;
-}
-
-const INSTALLED_TTL_MS = 30_000;
-let installedCache: { at: number; value: Promise<InstalledPrinters | null> } | null = null;
-
-/** One lookup per 30 s instead of one per print job. */
-function installedPrinters(): Promise<InstalledPrinters | null> {
-  const bridge = printingBridge();
-  if (!bridge) return Promise.resolve(null);
-  const now = Date.now();
-  if (installedCache && now - installedCache.at < INSTALLED_TTL_MS) return installedCache.value;
-  const value = bridge
-    .listPrinters()
-    .then((list) => {
-      const byName = new Map(list.map((printer) => [printer.name.trim().toLowerCase(), printer.name]));
-      return { resolve: (name: string) => byName.get(name.trim().toLowerCase()) ?? null };
-    })
-    .catch(() => ({ resolve: () => null }));
-  installedCache = { at: now, value };
-  return value;
-}
-
-/** Test hook: forget the cached printer list. */
+/** Test hook: forget which orders were already printed. */
 export function resetPrintCaches(): void {
-  installedCache = null;
   recentJobs.clear();
 }
 
@@ -504,9 +480,8 @@ export async function dispatchJobs(params: {
   }
 
   if (tasks.length > 0) {
-    const installed = await installedPrinters();
     const outcomes = await Promise.allSettled(
-      tasks.map((task) => sendToPrinter(task.printer, task.blocks, installed)),
+      tasks.map((task) => sendToPrinter(task.printer, task.blocks)),
     );
     outcomes.forEach((outcome, index) => {
       const { job, printer } = tasks[index]!;
@@ -555,8 +530,7 @@ export async function testPrint(
       ? 'DISPATCH'
       : 'CUSTOMER';
   const blocks = blocksFor({ ...printer, role: printer.role === 'KITCHEN_BY_CATEGORY' ? 'KITCHEN_ALL' : printer.role }, kind, sampleOrder(), settings);
-  installedCache = null; // a printer may have just been installed
-  const outcome = await sendToPrinter(printer, blocks, await installedPrinters());
+  const outcome = await sendToPrinter(printer, blocks);
   if (outcome.ok) return { ok: true };
   if ('skipped' in outcome) {
     // Not reachable silently from here (browser, or printer on another PC).
@@ -616,4 +590,56 @@ export async function recentPrintJobs(): Promise<PrintLogEntry[]> {
 
 export function canPrintSilently(): boolean {
   return printingBridge() !== null;
+}
+
+/* ------------------------------------------------------------------------
+ * Printing the screen through the system print dialog: the invoice viewer,
+ * the KDS ticket button, and the kitchen ticket on a computer without silent
+ * station printers. Station tickets never use this route.
+ * --------------------------------------------------------------------- */
+
+const ACTIVE_ATTR = 'data-print-active';
+const ISOLATED_CLASS = 'print-isolated';
+const MM_PER_PX = 25.4 / 96;
+
+/** Page height for a receipt of `heightPx` CSS pixels, with a small tail. */
+export function receiptPageHeightMm(heightPx: number): number {
+  return Math.max(Math.ceil(heightPx * MM_PER_PX) + 4, 40);
+}
+
+/**
+ * Prints only `root` through the system print dialog.
+ *
+ * The app used to print its whole window with everything except the receipt
+ * made invisible. Invisible content still takes up space, so a tall screen
+ * paginated into several blank pages ("pages 1-4"). Here the rest of the page
+ * is removed from layout for the print (see `.print-isolated` in index.css),
+ * and for thermal paper the page is sized to the receipt so it comes out as
+ * one receipt-length page.
+ */
+export async function printElement(
+  root: HTMLElement | null,
+  options: { paperWidthMm?: number } = {},
+): Promise<PrintResult> {
+  if (!root) return api.print();
+  const html = document.documentElement;
+  let pageStyle: HTMLStyleElement | null = null;
+  let pageSize: { widthMm: number; heightMm: number } | undefined;
+
+  root.setAttribute(ACTIVE_ATTR, '');
+  html.classList.add(ISOLATED_CLASS);
+  if (options.paperWidthMm) {
+    const heightMm = receiptPageHeightMm(root.scrollHeight);
+    pageSize = { widthMm: options.paperWidthMm, heightMm };
+    pageStyle = document.createElement('style');
+    pageStyle.textContent = `@page { size: ${options.paperWidthMm}mm ${heightMm}mm; margin: 0; }`;
+    document.head.appendChild(pageStyle);
+  }
+  try {
+    return await api.print(pageSize ? { pageSize } : undefined);
+  } finally {
+    root.removeAttribute(ACTIVE_ATTR);
+    html.classList.remove(ISOLATED_CLASS);
+    pageStyle?.remove();
+  }
 }

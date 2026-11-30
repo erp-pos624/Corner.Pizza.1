@@ -418,6 +418,7 @@ export function createWebBridge(options: WebBridgeOptions = {}): ClientBridge {
       } catch (error) {
         return {
           ok: false,
+          code: 'PRINT_FAILED',
           cancelled: false,
           error: error instanceof Error ? error.message : String(error),
         };

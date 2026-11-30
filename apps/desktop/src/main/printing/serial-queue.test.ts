@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PrintTimeoutError, createKeyedQueues, createSerialQueue } from './print-queue';
+import { PrintTimeoutError, createSerialQueue } from './serial-queue';
 
 const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -65,13 +65,5 @@ describe('createSerialQueue', () => {
     await expect(stuck).rejects.toBeInstanceOf(PrintTimeoutError);
     expect(onTimeout).toHaveBeenCalledOnce();
     await expect(next).resolves.toMatchObject({ value: 'next ticket' });
-  });
-});
-
-describe('createKeyedQueues', () => {
-  it('serializes per key and lets different keys run side by side', async () => {
-    const queueFor = createKeyedQueues();
-    expect(queueFor('192.168.1.50:9100')).toBe(queueFor('192.168.1.50:9100'));
-    expect(queueFor('192.168.1.50:9100')).not.toBe(queueFor('192.168.1.51:9100'));
   });
 });
