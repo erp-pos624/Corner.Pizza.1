@@ -45,6 +45,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { Permission, Role } from '@posshope/shared';
 import { Button } from '../ui/button';
 import { DeviceBadge } from '../device/DeviceSetupWizard';
+import { WebsiteOrderPrinter } from '../printers/WebsiteOrderPrinter';
 import { LanguageToggle } from '../ui/language-toggle';
 import { ThemeToggle } from '../ui/theme-toggle';
 import { BranchSelector } from './BranchSelector';
@@ -510,6 +511,8 @@ export function AppShell({
 
   return (
     <div className="flex h-full min-h-screen bg-background">
+      {/* The till prints website orders on every screen (renders nothing). */}
+      <WebsiteOrderPrinter />
       <aside
         id="app-sidebar"
         aria-label={t('nav.aria.primaryNavigation')}

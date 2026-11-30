@@ -9,7 +9,6 @@
  * the system print dialog.
  */
 import type {
-  KitchenOrderDto,
   LocalPrinterInfo,
   OrderDto,
   PrintLogEntry,
@@ -152,44 +151,6 @@ export function printableFromOrder(
   };
 }
 
-export function printableFromKitchen(order: KitchenOrderDto): PrintableOrder {
-  return {
-    orderNumber: displayOrderNumber(order),
-    invoiceNumber: null,
-    createdAt: order.createdAt,
-    type: order.type,
-    channel: order.channel,
-    externalRef: order.externalRef ?? null,
-    tableNumber: order.tableNumber,
-    cashierName: null,
-    customerName: null,
-    customerPhone: null,
-    customerAddress: null,
-    notes: order.notes,
-    lines: order.items.map((item) => ({
-      name: item.name,
-      sizeName: item.sizeName,
-      quantity: item.quantity,
-      toppings: item.toppings,
-      note: item.specialInstructions,
-      lineTotal: null,
-      categoryId: item.categoryId ?? null,
-    })),
-    subtotal: null,
-    discount: null,
-    discountLabel: null,
-    tax: null,
-    taxIncluded: null,
-    taxRate: null,
-    deliveryFee: null,
-    total: null,
-    payments: [],
-    changeDue: null,
-    paymentNote: null,
-  };
-}
-
-/** A realistic order for previews and test prints. */
 export function sampleOrder(): PrintableOrder {
   return {
     orderNumber: '10042',

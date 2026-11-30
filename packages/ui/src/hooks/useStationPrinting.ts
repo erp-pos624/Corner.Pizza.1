@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
-import type { KitchenOrderDto, OrderDto, PrinterDto, SettingsDto, ShiftDto } from '@posshope/shared';
+import type { OrderDto, PrinterDto, SettingsDto, ShiftDto } from '@posshope/shared';
 import { toast } from '../components/ui/toast';
 import { useI18n } from '../i18n';
 import { api } from '../lib/api';
@@ -9,7 +9,6 @@ import {
   dispatchJobs,
   dispatchPrint,
   jobsForOrder,
-  printableFromKitchen,
   printableFromOrder,
   type DispatchResult,
 } from '../lib/print-service';
@@ -134,23 +133,27 @@ export function useStationPrinting(options: {
     [loadPrinters, settings, categoryOf, autoKitchen, autoReceipts, report],
   );
 
-  /** KDS: a ticket that just arrived (online, Talabat or another till). */
-  const printKitchenTicket = useCallback(
-    async (order: KitchenOrderDto): Promise<boolean> => {
-      if (!autoKitchen) return false;
+  /**
+   * The till prints website orders (see website-orders.ts): the customer
+   * receipt and a ticket at each station whose categories the order contains.
+   * Only a terminal set up to print both receipts and kitchen tickets does.
+   */
+  const printsWebsiteOrders = autoReceipts && autoKitchen;
+  const printWebsiteOrder = useCallback(
+    async (order: OrderDto): Promise<void> => {
+      if (!printsWebsiteOrders) return;
       const configured = await loadPrinters();
-      if (configured.length === 0) return false;
-      const result = await dispatchPrint({
-        job: 'KITCHEN',
+      if (configured.length === 0) return;
+      const full = printableFromOrder(order, categoryOf, settings?.taxRate ?? null);
+      const results = await dispatchJobs({
+        jobs: jobsForOrder(full, { kitchen: true, receipts: true }),
         printers: configured,
         settings,
-        order: printableFromKitchen(order),
         dedupeKey: order.id,
       });
-      report(result);
-      return !result.noRoute;
+      for (const result of results.values()) report(result);
     },
-    [autoKitchen, loadPrinters, settings, report],
+    [printsWebsiteOrders, loadPrinters, categoryOf, settings, report],
   );
 
   /** Manual reprint of one job for an existing order. */
@@ -182,5 +185,5 @@ export function useStationPrinting(options: {
     [loadPrinters, settings, report],
   );
 
-  return { printers, device, printNewOrder, printKitchenTicket, reprint, printZReport };
+  return { printers, device, printNewOrder, printsWebsiteOrders, printWebsiteOrder, reprint, printZReport };
 }

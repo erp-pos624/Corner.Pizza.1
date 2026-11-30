@@ -62,8 +62,8 @@
     "ORDERS": "Ring up and take payment.",
     "SHIFTS": "Open and close the cash drawer.",
     "KDS": "Kitchen board on this screen.",
-    "AUTO_PRINT_RECEIPTS": "After checkout, to the receipt printers.",
-    "AUTO_PRINT_KITCHEN": "After checkout (and website orders on the kitchen screen).",
+    "AUTO_PRINT_RECEIPTS": "After checkout, to the receipt printers. With kitchen tickets also on, this till prints website orders too.",
+    "AUTO_PRINT_KITCHEN": "After checkout, to the station printers. With receipts also on, this till prints website orders too.",
     "DELIVERY_TALABAT": "Talabat tickets and dispatch slips."
   },
   "screens": {
