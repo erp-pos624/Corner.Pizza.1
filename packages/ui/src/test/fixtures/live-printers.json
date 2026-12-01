@@ -1,0 +1,177 @@
+{
+  "_comment": "Printers & receipts as configured in production on 2026-12-01 (Supabase), and the categories of the menu items used by the print flow tests.",
+  "printers": [
+    {
+      "id": "cmx27g6o80005kx07946bn7ho",
+      "name": "Cashier",
+      "role": "CUSTOMER_RECEIPT",
+      "connection": "SPOOLER",
+      "deviceName": "Cashier",
+      "host": null,
+      "port": 9100,
+      "paperWidth": 80,
+      "copies": 1,
+      "isActive": true,
+      "channels": ["TALABAT", "ONLINE", "POS"],
+      "categoryIds": [],
+      "template": {
+        "qrUrl": "",
+        "showQr": false,
+        "footerAr": "",
+        "footerEn": "",
+        "showLogo": true,
+        "fontScale": "NORMAL",
+        "headerNote": "",
+        "showPrices": true,
+        "showVatLine": true,
+        "showCustomer": true,
+        "showPayments": true,
+        "showItemNotes": true,
+        "showOrderMeta": true,
+        "showStoreDetails": true
+      },
+      "sortOrder": 0
+    },
+    {
+      "id": "cmx27lrlw000zjn08eegvbdvc",
+      "name": "Pizza line",
+      "role": "KITCHEN_BY_CATEGORY",
+      "connection": "SPOOLER",
+      "deviceName": "Pizza Line",
+      "host": null,
+      "port": 9100,
+      "paperWidth": 80,
+      "copies": 1,
+      "isActive": true,
+      "channels": [],
+      "categoryIds": [
+        "cmwkw7f7w004rq6rcxk3yzq22",
+        "cmwkw7faj004sq6rcxtgyk021",
+        "cmwkw7fdd004tq6rcwimx3obv",
+        "cmwkw7ffz004uq6rc7tjzidb7",
+        "cmwkw7f2j004qq6rc25sj59ce",
+        "cmwkw7fii004vq6rcltt917gc",
+        "cmwkw7fvu0050q6rccktxeilo",
+        "cmwwu5bhx0005c7scanq5n1iq",
+        "cmwwu5dxw000vc7scrs5janfa",
+        "cmwwu5etj0018c7scz1gmsa3c",
+        "cmwwu5f4m001fc7sc7vk37oi7",
+        "cmwwu5h41002pc7sc8kj9p6pc",
+        "cmwkw7ft1004zq6rc79sfzgn9",
+        "cmwkw7fno004xq6rc9b7fpd8g",
+        "cmwkw7fq7004yq6rc20afplpk",
+        "cmwwu5gr9002ic7scuwsg0y52"
+      ],
+      "template": {
+        "qrUrl": "",
+        "showQr": false,
+        "footerAr": "",
+        "footerEn": "",
+        "showLogo": false,
+        "fontScale": "LARGE",
+        "headerNote": "",
+        "showPrices": false,
+        "showVatLine": false,
+        "showCustomer": false,
+        "showPayments": false,
+        "showItemNotes": true,
+        "showOrderMeta": true,
+        "showStoreDetails": false
+      },
+      "sortOrder": 0
+    },
+    {
+      "id": "cmx27necj0013jn08fc2e43bn",
+      "name": "Kitchen upstairs",
+      "role": "KITCHEN_BY_CATEGORY",
+      "connection": "SPOOLER",
+      "deviceName": "Kitchen",
+      "host": null,
+      "port": 9100,
+      "paperWidth": 80,
+      "copies": 1,
+      "isActive": true,
+      "channels": [],
+      "categoryIds": [
+        "cmwkw7fno004xq6rc9b7fpd8g",
+        "cmwkw7fl5004wq6rcxw8ewa4x",
+        "cmwkw7fq7004yq6rc20afplpk",
+        "cmwkw7fvu0050q6rccktxeilo",
+        "cmwkw7ft1004zq6rc79sfzgn9",
+        "cmwwu5fh1001qc7sc21wlp0fr",
+        "cmwwu5g1v001zc7sc5cekssh2",
+        "cmwwu5gr9002ic7scuwsg0y52",
+        "cmwwu5h41002pc7sc8kj9p6pc"
+      ],
+      "template": {
+        "qrUrl": "",
+        "showQr": false,
+        "footerAr": "",
+        "footerEn": "",
+        "showLogo": false,
+        "fontScale": "LARGE",
+        "headerNote": "",
+        "showPrices": false,
+        "showVatLine": false,
+        "showCustomer": false,
+        "showPayments": false,
+        "showItemNotes": true,
+        "showOrderMeta": true,
+        "showStoreDetails": false
+      },
+      "sortOrder": 0
+    }
+  ],
+  "items": {
+    "Margherita": {
+      "nameAr": "مارجريتا",
+      "categoryId": "cmwkw7f2j004qq6rc25sj59ce",
+      "category": "Classic Pizzas"
+    },
+    "Pepperoni": {
+      "nameAr": "بيبروني",
+      "categoryId": "cmwkw7f2j004qq6rc25sj59ce",
+      "category": "Classic Pizzas"
+    },
+    "Corner Pizza Special": {
+      "nameAr": "كورنر بيتزا سبيشال",
+      "categoryId": "cmwwu5bhx0005c7scanq5n1iq",
+      "category": "Gourmet Pizzas"
+    },
+    "Steak Calzone": {
+      "nameAr": "كالزوني ستيك",
+      "categoryId": "cmwwu5etj0018c7scz1gmsa3c",
+      "category": "Calzones"
+    },
+    "Italian Hoagie": {
+      "nameAr": "هوجي إيطالي",
+      "categoryId": "cmwwu5f4m001fc7sc7vk37oi7",
+      "category": "Hoagie Sandwiches"
+    },
+    "Buffalo Wings": {
+      "nameAr": "أجنحة بافلو",
+      "categoryId": "cmwwu5fh1001qc7sc21wlp0fr",
+      "category": "Tasty Wings"
+    },
+    "French Fries": {
+      "nameAr": "بطاطس مقلية",
+      "categoryId": "cmwwu5g1v001zc7sc5cekssh2",
+      "category": "Crispy Appetizers"
+    },
+    "Chicken Tenders (5 pcs)": {
+      "nameAr": "تشيكن تندرز (5 قطع)",
+      "categoryId": "cmwwu5g1v001zc7sc5cekssh2",
+      "category": "Crispy Appetizers"
+    },
+    "Cheese Cake": {
+      "nameAr": "تشيز كيك",
+      "categoryId": "cmwwu5gr9002ic7scuwsg0y52",
+      "category": "Sweet Desserts"
+    },
+    "V-Cola": {
+      "nameAr": "في كولا",
+      "categoryId": "cmwwu5h41002pc7sc8kj9p6pc",
+      "category": "Refreshing Beverages"
+    }
+  }
+}

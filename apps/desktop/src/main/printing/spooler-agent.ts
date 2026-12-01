@@ -49,6 +49,23 @@ public static class CornerRawPrint {
   static extern bool EndPagePrinter(IntPtr printer);
   [DllImport("winspool.drv", SetLastError = true)]
   static extern bool WritePrinter(IntPtr printer, byte[] bytes, int count, out int written);
+  [DllImport("winspool.drv", EntryPoint = "GetPrinterW", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool GetPrinter(IntPtr printer, int level, IntPtr buffer, int size, out int needed);
+
+  /** The spooler's own status flags (PRINTER_INFO_6.dwStatus), or -1. */
+  public static long Status(string name) {
+    IntPtr printer;
+    if (!OpenPrinter(name, out printer, IntPtr.Zero)) return -1;
+    IntPtr buffer = Marshal.AllocHGlobal(16);
+    try {
+      int needed;
+      if (!GetPrinter(printer, 6, buffer, 16, out needed)) return -1;
+      return (long)(uint)Marshal.ReadInt32(buffer);
+    } finally {
+      Marshal.FreeHGlobal(buffer);
+      ClosePrinter(printer);
+    }
+  }
 
   public static string Print(string name, string document, byte[] data) {
     IntPtr printer;
@@ -104,6 +121,7 @@ function Get-PrinterState([string]$name) {
     workOffline = [bool]$printer.WorkOffline
     detectedErrorState = [int]$printer.DetectedErrorState
     status = [string]$printer.Status
+    spoolerStatus = [long][CornerRawPrint]::Status($name)
     jobs = @(Get-Jobs $name)
   }
 }
@@ -167,8 +185,23 @@ export interface SpoolerPrinter {
   /** 4 no paper, 7 door open, 8 jammed, 9 offline, 10 service requested... */
   detectedErrorState?: number;
   status?: string;
+  /** The spooler's own status flags (PRINTER_INFO_6), -1 when unknown. */
+  spoolerStatus?: number;
   jobs: SpoolerJob[];
 }
+
+/** PRINTER_STATUS_* flags the till explains. */
+const SPOOLER_STATUS: Array<[number, string]> = [
+  [0x1, 'paused'],
+  [0x2, 'error'],
+  [0x8, 'paper jam'],
+  [0x10, 'out of paper'],
+  [0x80, 'offline'],
+  [0x1000, 'not available'],
+  [0x100000, 'needs attention'],
+  [0x400000, 'cover open'],
+  [0x200000, 'out of memory'],
+];
 
 /** A failed agent request: where it failed and the Windows error code. */
 export class SpoolerError extends Error {
@@ -440,5 +473,11 @@ export function describePrinter(printer: SpoolerPrinter): string | null {
   };
   const error = printer.detectedErrorState ? errors[printer.detectedErrorState] : undefined;
   if (error && !reasons.includes(error)) reasons.push(error);
+  const flags = printer.spoolerStatus ?? -1;
+  if (flags > 0) {
+    for (const [flag, reason] of SPOOLER_STATUS) {
+      if ((flags & flag) !== 0 && !reasons.includes(reason)) reasons.push(reason);
+    }
+  }
   return reasons.length > 0 ? reasons.join(', ') : null;
 }

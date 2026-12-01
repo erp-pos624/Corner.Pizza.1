@@ -1,0 +1,137 @@
+name: Print end-to-end (Windows)
+
+# Final check before a desktop release, on a real Windows machine:
+# 1. Installs the installer built from the same commit silently (fresh install) and starts
+#    the installed app.
+# 2. Three Windows printers named like the client's ("Cashier", "Pizza Line",
+#    "Kitchen") receive the tickets of real POS and website order flows
+#    (client's live Printers & receipts setup), all at once, through the
+#    desktop app's print code; every ticket each printer received is checked
+#    and kept as a picture.
+# 3. Paused, unreachable and missing printers, and a LAN printer out of paper.
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/**'
+      - 'packages/ui/src/**'
+      - 'packages/shared/src/**'
+      - '.github/workflows/print-e2e-windows.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  e2e:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.7.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @posshope/shared build
+
+      # ----------------------------------------------------------- installer
+      # The installer the "Desktop release" workflow built from this exact
+      # commit (dispatched separately); waits up to 40 minutes for it.
+      - name: Download the release installer built from this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for attempt in $(seq 1 80); do
+            for run in $(gh api "repos/${{ github.repository }}/actions/workflows/desktop-release.yml/runs?head_sha=$SHA&per_page=10" --jq '.workflow_runs[].id'); do
+              if gh api "repos/${{ github.repository }}/actions/runs/$run/artifacts" --jq '.artifacts[].name' | grep -qx corner-pos-windows; then
+                echo "Installer from Desktop release run $run (commit $SHA)"
+                echo "INSTALLER_RUN=$run" >> "$GITHUB_ENV"
+                gh run download "$run" --repo "${{ github.repository }}" --name corner-pos-windows --dir installer
+                exit 0
+              fi
+            done
+            sleep 30
+          done
+          echo "No Desktop release build for $SHA"; exit 1
+
+      - name: Fresh install of the release build
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem installer -Recurse -Filter CornerPOS-Setup.exe | Select-Object -First 1
+          $sha = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "CornerPOS-Setup.exe from run $env:INSTALLER_RUN, SHA-256: $sha"
+          $root = Join-Path $env:LOCALAPPDATA 'corner_pos'
+          if (Test-Path $root) { throw "Not a fresh machine: $root already exists" }
+          Start-Process $setup.FullName -ArgumentList '--silent' -Wait
+          $exe = Get-ChildItem $root -Recurse -Filter corner-pos.exe | Where-Object { $_.DirectoryName -like '*app-*' } | Select-Object -First 1
+          if (-not $exe) { throw 'corner-pos.exe was not installed' }
+          $version = $exe.VersionInfo.ProductVersion
+          Write-Host "Installed: $($exe.FullName) (version $version)"
+          if ($version -notlike '0.2.4*') { throw "Installed version is $version, expected 0.2.4" }
+          if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Corner Pizza.lnk')) -and -not (Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *.lnk | Where-Object Name -like 'Corner*')) { Write-Warning 'No Start menu shortcut found' }
+          # The new printing code is in the installed app.
+          npx --yes @electron/asar extract (Join-Path $exe.DirectoryName 'resources\app.asar') "$env:RUNNER_TEMP\asar"
+          $main = Get-ChildItem "$env:RUNNER_TEMP\asar" -Recurse -Filter *.js | Where-Object { (Get-Content $_.FullName -Raw) -match 'CornerRawPrint' }
+          if (-not $main) { throw 'The installed app does not contain the raw ESC/POS print agent' }
+          foreach ($marker in @('GetPrinterW', 'The ticket did not finish rendering, so nothing was printed', 'StartDocPrinterW')) {
+            if (-not ((Get-Content $main[0].FullName -Raw).Contains($marker))) { throw "Installed app is missing: $marker" }
+          }
+          Write-Host 'Installed app contains the raw ESC/POS print agent, the spooler status check and the complete-ticket guard.'
+          # Start it like a user would and check it stays up.
+          Get-Process corner-pos -ErrorAction SilentlyContinue | Stop-Process -Force
+          $app = Start-Process $exe.FullName -PassThru
+          Start-Sleep -Seconds 25
+          $running = Get-Process -Id $app.Id -ErrorAction SilentlyContinue
+          if (-not $running -and -not (Get-Process corner-pos -ErrorAction SilentlyContinue)) { throw 'The installed app did not stay running' }
+          Write-Host "The installed app started and is running ($((Get-Process corner-pos).Count) process(es))."
+          Get-Process corner-pos -ErrorAction SilentlyContinue | Stop-Process -Force
+
+      # ------------------------------------------------------------ printers
+      - name: Create the client's three printers
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Service Spooler
+          Add-PrinterDriver -Name 'Generic / Text Only'
+          $printers = @{ 'Cashier' = 9101; 'Pizza Line' = 9102; 'Kitchen' = 9103 }
+          foreach ($name in $printers.Keys) {
+            $port = "127.0.0.1_$($printers[$name])"
+            Add-PrinterPort -Name $port -PrinterHostAddress '127.0.0.1' -PortNumber $printers[$name]
+            Add-Printer -Name $name -DriverName 'Generic / Text Only' -PortName $port
+          }
+          Get-Printer | Where-Object { $printers.ContainsKey($_.Name) } | Format-Table Name, DriverName, PortName, PrinterStatus
+
+      - name: Tickets of real order flows (live Printers & receipts setup)
+        working-directory: packages/ui
+        env:
+          PRINT_E2E_OUT: ${{ runner.temp }}\print-jobs.json
+        run: pnpm exec vitest run src/test/print-flows.test.tsx --reporter verbose
+
+      - name: Print them on the three printers and check every ticket
+        working-directory: apps/desktop
+        env:
+          PRINT_E2E_JOBS: ${{ runner.temp }}\print-jobs.json
+          PRINT_E2E_OUT: ${{ github.workspace }}\apps\desktop\out\print-e2e
+        run: |
+          pnpm exec esbuild scripts/print-e2e/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=out/print-e2e-app/main.js
+          echo '{"name":"print-e2e","main":"main.js"}' > out/print-e2e-app/package.json
+          pnpm exec electron out/print-e2e-app
+
+      - name: Keep the printed tickets and the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: print-e2e-windows
+          path: |
+            apps/desktop/out/print-e2e/*.png
+            apps/desktop/out/print-e2e/report.json
+          if-no-files-found: warn

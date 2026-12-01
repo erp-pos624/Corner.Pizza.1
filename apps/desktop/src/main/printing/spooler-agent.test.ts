@@ -145,6 +145,13 @@ describe('descriptions', () => {
     expect(
       describePrinter({ exists: true, printerStatus: 3, detectedErrorState: 2, jobs: [] }),
     ).toBeNull();
+    // The spooler's own flags: paused, paper out; -1 means unknown.
+    expect(describePrinter({ exists: true, printerStatus: 3, spoolerStatus: 0x11, jobs: [] })).toBe(
+      'paused, out of paper',
+    );
+    expect(
+      describePrinter({ exists: true, printerStatus: 3, spoolerStatus: -1, jobs: [] }),
+    ).toBeNull();
   });
 
   it('drops the empty object PowerShell sends for an empty queue', () => {

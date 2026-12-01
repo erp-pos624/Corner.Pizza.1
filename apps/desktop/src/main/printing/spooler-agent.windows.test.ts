@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { encodeTicket, packBits } from './escpos';
-import { SpoolerError, createSpoolerAgent } from './spooler-agent';
+import { SpoolerError, createSpoolerAgent, describePrinter } from './spooler-agent';
 import { createWindowsPrinter } from './windows-printer';
 
 const PRINTER = process.env.CORNER_TEST_PRINTER ?? '';
@@ -129,6 +129,7 @@ describe.runIf(enabled)('Windows print agent on a real spooler', () => {
         expect(warning).toMatch(/Windows print queue/u);
         const queued = await statusAgent.printer(PRINTER);
         expect(queued.jobs.length).toBeGreaterThanOrEqual(1);
+        expect(describePrinter(queued)).toContain('paused');
       } finally {
         powershell(
           `Get-CimInstance Win32_Printer -Filter "Name='${PRINTER}'" | Invoke-CimMethod -MethodName Resume | Out-Null`,
