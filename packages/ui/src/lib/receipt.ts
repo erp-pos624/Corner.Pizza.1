@@ -339,7 +339,9 @@ export function receiptToHtml(
         case 'qr':
           return `<div class="c qr">${qrSvg(block.data)}</div>`;
         case 'row':
-          return `<div class="row${block.bold ? ' b' : ''}" style="font-size:${px[block.size ?? 'md']}px"><span dir="auto">${escapeHtml(block.left)}</span><span dir="auto" class="r">${escapeHtml(block.right)}</span></div>`;
+          // Short values (prices, times) never break; long ones such as a
+          // delivery address wrap instead of running off the paper.
+          return `<div class="row${block.bold ? ' b' : ''}" style="font-size:${px[block.size ?? 'md']}px"><span dir="auto">${escapeHtml(block.left)}</span><span dir="auto" class="r${block.right.length > 16 ? ' w' : ''}">${escapeHtml(block.right)}</span></div>`;
         case 'text':
           return `<div dir="auto" class="${block.align === 'center' ? 'c' : block.align === 'right' ? 'rt' : ''}${block.bold ? ' b' : ''}" style="font-size:${px[block.size ?? 'md']}px">${escapeHtml(block.text)}</div>`;
         default:
@@ -360,6 +362,7 @@ body > div { margin: 0; padding: 0.25mm 0; }
 .c { text-align: center; } .rt { text-align: right; } .b { font-weight: 800; }
 .row { display: flex; justify-content: space-between; align-items: baseline; gap: 2mm; }
 .row .r { text-align: end; white-space: nowrap; }
+.row .r.w { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 hr { border: 0; border-top: 2px dashed #000; margin: 1.2mm 0; }
 .logo { display: block; margin: 0 auto 0.5mm; max-width: 24mm; max-height: 16mm; }
 body > :first-child { margin-top: 0; padding-top: 0; line-height: 1.05; }

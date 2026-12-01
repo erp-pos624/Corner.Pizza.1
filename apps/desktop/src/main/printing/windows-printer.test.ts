@@ -53,7 +53,12 @@ describe('Windows printer (raw through the spooler)', () => {
   });
 
   it('warns when the job is still queued at the end of the watch', async () => {
-    const statusAgent = agent({ job: vi.fn(async () => job(0x08)) });
+    const idle = vi.fn(async (): Promise<SpoolerPrinter> => ({
+      exists: true,
+      printerStatus: 3,
+      jobs: [job(0x08)],
+    }));
+    const statusAgent = agent({ job: vi.fn(async () => job(0x08)), printer: idle });
     const printer = createWindowsPrinter({
       printAgent: agent(),
       statusAgent,
@@ -63,6 +68,29 @@ describe('Windows printer (raw through the spooler)', () => {
     expect(await printer.send('Kitchen', 'x', ticket, signal())).toContain(
       'still waiting in the Windows print queue',
     );
+    // A paused printer is named as the reason.
+    const paused = agent({
+      job: vi.fn(async () => job(0x08)),
+      printer: vi.fn(async (): Promise<SpoolerPrinter> => ({
+        exists: true,
+        spoolerStatus: 0x1,
+        jobs: [job(0x08)],
+      })),
+    });
+    const held = createWindowsPrinter({
+      printAgent: agent(),
+      statusAgent: paused,
+      pollMs: 5,
+      watchMs: 30,
+    });
+    expect(await held.send('Kitchen', 'x', ticket, signal())).toBe(
+      '"Kitchen": waiting in the Windows print queue (paused). It prints once this is fixed.',
+    );
+    // Check printers does not call a printer with tickets waiting "Ready".
+    expect(await printer.check('Kitchen')).toMatchObject({
+      state: 'warning',
+      summary: '1 ticket(s) waiting in the Windows queue',
+    });
   });
 
   it('maps a missing printer to NOT_INSTALLED and other spooler errors to their reason', async () => {

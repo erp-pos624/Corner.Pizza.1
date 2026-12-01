@@ -320,8 +320,8 @@ void app.whenReady().then(async () => {
       );
       const kitchen = byPrinter.Kitchen!;
       check(
-        kitchen.ok && /Windows print queue/u.test(kitchen.warning ?? ''),
-        `paused Kitchen: the till is told the ticket is waiting in the Windows queue ("${kitchen.ok ? kitchen.warning : kitchen.error}")`,
+        kitchen.ok && /Windows print queue \(paused\)/u.test(kitchen.warning ?? ''),
+        `paused Kitchen: the till is told the ticket is waiting because the printer is paused ("${kitchen.ok ? kitchen.warning : kitchen.error}")`,
       );
       check(
         checks[0]!.state !== 'ready' &&

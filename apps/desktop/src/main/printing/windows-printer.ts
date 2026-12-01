@@ -88,9 +88,18 @@ export function createWindowsPrinter(options: WindowsPrinterOptions) {
           return `"${printer}": waiting in the Windows print queue (${reason}). It prints once this is fixed.`;
         }
       }
-      return job
-        ? `"${printer}": still waiting in the Windows print queue after ${Math.round(watchMs / 1000)} s (printer busy, disconnected or switched off?).`
-        : null;
+      if (!job) return null;
+      // Still queued: say what Windows knows about the printer (paused,
+      // offline...), otherwise the likely causes.
+      let problem: string | null = null;
+      try {
+        problem = describePrinter(await options.statusAgent.printer(printer));
+      } catch {
+        problem = null;
+      }
+      return problem
+        ? `"${printer}": waiting in the Windows print queue (${problem}). It prints once this is fixed.`
+        : `"${printer}": still waiting in the Windows print queue after ${Math.round(watchMs / 1000)} s (printer busy, disconnected or switched off?).`;
     },
 
     /** Everything Windows knows about the printer and its queue. */
@@ -131,6 +140,19 @@ export function createWindowsPrinter(options: WindowsPrinterOptions) {
               ? problem.charAt(0).toUpperCase() + problem.slice(1)
               : `${stuck.length} ticket(s) stuck in the queue`,
             details,
+          };
+        }
+        // Tickets queued with no reason Windows can name: the printer is not
+        // taking them (disconnected, switched off, busy).
+        if (state.jobs.length > 0) {
+          return {
+            target: printer,
+            state: 'warning',
+            summary: `${state.jobs.length} ticket(s) waiting in the Windows queue`,
+            details: [
+              ...details,
+              'The printer is not taking tickets: check that it is switched on, connected and has paper.',
+            ],
           };
         }
         return { target: printer, state: 'ready', summary: 'Ready', details };

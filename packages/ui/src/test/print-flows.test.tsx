@@ -102,8 +102,8 @@ function order(
   items: OrderDto['items'],
   extra: Partial<OrderDto> = {},
 ): OrderDto {
-  const total =
-    items.reduce((sum, item) => sum + Number(item.lineTotal), 0) + Number(extra.deliveryFee ?? 0);
+  const subtotal = items.reduce((sum, item) => sum + Number(item.lineTotal), 0);
+  const total = subtotal + Number(extra.deliveryFee ?? 0);
   return {
     id,
     orderNumber: `ORD-20261201-${shortNumber}`,
@@ -131,7 +131,7 @@ function order(
     deliveryDriverId: null,
     deliveryDriverName: null,
     deliveryStatus: null,
-    subtotal: total.toFixed(2),
+    subtotal: subtotal.toFixed(2),
     discount: '0.00',
     discountLabel: null,
     discountLabelEn: null,
@@ -436,8 +436,9 @@ describe('website orders printed by the till', () => {
     expect(ticketsFor(202)).toHaveLength(3);
     expect(ticketsFor(203)).toHaveLength(2);
     const deliveryReceipt = ticketsFor(202).find((entry) => entry.printer === 'Cashier')!.job.html;
-    expect(deliveryReceipt).toContain('Group 112');
-    expect(deliveryReceipt).toContain('25.00');
+    // A long address wraps on the receipt instead of running off the paper.
+    expect(deliveryReceipt).toContain('class="r w">Rehab 2, Group 112, Building 7, Apt 3<');
+    expect(deliveryReceipt).toContain('EGP 595.00');
   });
 
   it('a kitchen screen (no receipt printing) never prints website orders', async () => {
