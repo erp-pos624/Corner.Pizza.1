@@ -211,7 +211,7 @@ describe('Windows printer (raw through the spooler)', () => {
     await expect(stuck.send('Kitchen', 'x', ticket, signal())).rejects.toMatchObject({
       code: 'PRINT_FAILED',
       message:
-        '"Kitchen": The Windows print agent did not open the printer within 25 s. Nothing was printed.',
+        '"Kitchen": The Windows print agent did not open the printer within 25 s. It may still print once the printer responds; check the printer before printing it again.',
     });
   });
 

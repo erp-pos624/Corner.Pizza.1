@@ -32,7 +32,12 @@ export interface WindowsPrinterOptions {
 
 function toPrintError(error: unknown, printer: string): PrintError {
   if (error instanceof SpoolerTimeout) {
-    return new PrintError('PRINT_FAILED', `"${printer}": ${error.message}. Nothing was printed.`);
+    // The agent carries on with it: the ticket may still print once the
+    // printer responds, so the till is not told it is lost.
+    return new PrintError(
+      'PRINT_FAILED',
+      `"${printer}": ${error.message}. It may still print once the printer responds; check the printer before printing it again.`,
+    );
   }
   if (error instanceof SpoolerError) {
     if (error.win32 === 1801) {

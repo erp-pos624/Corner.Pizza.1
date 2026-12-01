@@ -76,7 +76,8 @@ jobs:
           if (-not $exe) { throw 'corner-pos.exe was not installed' }
           $version = $exe.VersionInfo.ProductVersion
           Write-Host "Installed: $($exe.FullName) (version $version)"
-          if ($version -notlike '0.2.4*') { throw "Installed version is $version, expected 0.2.4" }
+          $expected = (Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
+          if ($version -notlike "$expected*") { throw "Installed version is $version, expected $expected" }
           if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Corner Pizza.lnk')) -and -not (Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *.lnk | Where-Object Name -like 'Corner*')) { Write-Warning 'No Start menu shortcut found' }
           # The new printing code is in the installed app.
           npx --yes @electron/asar extract (Join-Path $exe.DirectoryName 'resources\app.asar') "$env:RUNNER_TEMP\asar"
