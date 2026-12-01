@@ -62,13 +62,30 @@ describe('selectWebsiteOrders', () => {
     expect(paid.toPrint.map((entry) => entry.id)).toEqual(['o4']);
   });
 
-  it('catches up after a restart the same day, and starts fresh on a new day', () => {
+  it('catches up after a restart the same day', () => {
     const saved = { day: TODAY, handled: ['o1'] };
     expect(
       selectWebsiteOrders([order('o1'), order('o2')], saved, TODAY).toPrint.map(
         (entry) => entry.id,
       ),
     ).toEqual(['o2']);
-    expect(selectWebsiteOrders([order('o2')], saved, '2026-12-01').toPrint).toEqual([]);
+  });
+
+  it('on a new day prints the orders that came in after midnight or before the till opened', () => {
+    const yesterday = { day: TODAY, handled: ['o1', 'o2'] };
+    const morning = selectWebsiteOrders([order('o3'), order('o4')], yesterday, '2026-12-01');
+    expect(morning.toPrint.map((entry) => entry.id)).toEqual(['o3', 'o4']);
+    expect(morning.next.day).toBe('2026-12-01');
+    expect(
+      selectWebsiteOrders([order('o3'), order('o4')], morning.next, '2026-12-01').toPrint,
+    ).toEqual([]);
+  });
+
+  it('never prints an order twice around midnight, whatever the computer clock says', () => {
+    // Printed just before the till's own date changed; the server still lists it.
+    const late = { day: TODAY, handled: ['o5'] };
+    expect(
+      selectWebsiteOrders([order('o5'), order('o6')], late, '2026-12-01').toPrint.map((e) => e.id),
+    ).toEqual(['o6']);
   });
 });
