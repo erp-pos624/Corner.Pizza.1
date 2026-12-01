@@ -82,7 +82,7 @@ jobs:
           npx --yes @electron/asar extract (Join-Path $exe.DirectoryName 'resources\app.asar') "$env:RUNNER_TEMP\asar"
           $main = Get-ChildItem "$env:RUNNER_TEMP\asar" -Recurse -Filter *.js | Where-Object { (Get-Content $_.FullName -Raw) -match 'CornerRawPrint' }
           if (-not $main) { throw 'The installed app does not contain the raw ESC/POS print agent' }
-          foreach ($marker in @('GetPrinterW', 'The ticket did not finish rendering, so nothing was printed', 'StartDocPrinterW')) {
+          foreach ($marker in @('GetPrinterW', 'The ticket did not finish rendering, so nothing was printed', 'StartDocPrinterW', 'EnumJobsW', 'print-agent.log')) {
             if (-not ((Get-Content $main[0].FullName -Raw).Contains($marker))) { throw "Installed app is missing: $marker" }
           }
           Write-Host 'Installed app contains the raw ESC/POS print agent, the spooler status check and the complete-ticket guard.'
@@ -134,4 +134,5 @@ jobs:
           path: |
             apps/desktop/out/print-e2e/*.png
             apps/desktop/out/print-e2e/report.json
+            apps/desktop/out/print-e2e/logs/**
           if-no-files-found: warn

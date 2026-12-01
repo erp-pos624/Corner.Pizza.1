@@ -10,13 +10,15 @@
  * - The screen the user is looking at (invoice, KDS ticket): IPC app:print
  *   -> the system print dialog (printScreen below).
  * - Diagnostics: printers:list (installed printers), printers:check (state,
- *   queue and stuck jobs per printer) and printers:recent-jobs (the print log,
- *   also kept in print-log.jsonl).
+ *   queue and stuck jobs per printer), printers:recent-jobs (the print log,
+ *   also kept in logs/print-log.jsonl) and printers:open-logs (opens the logs
+ *   folder: print-log.jsonl and print-agent.log, every step of the Windows
+ *   print agents).
  *
  * main.ts calls registerPrintingIpc once; nothing else prints.
  */
 import { join } from 'node:path';
-import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
+import { shell, type IpcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import type {
   LocalPrinterInfo,
   PrinterTarget,
@@ -30,7 +32,8 @@ import { checkNetworkPrinter, sendToNetworkPrinter } from './network-driver.js';
 import { createPrintLog, type PrintLog } from './print-log.js';
 import { printerProblem } from './printer-status.js';
 import { renderTicket } from './renderer.js';
-import { createSpoolerAgent } from './spooler-agent.js';
+import { createAgentLog } from './agent-log.js';
+import { createAgentPool, createSpoolerAgent } from './spooler-agent.js';
 import { createWindowsPrinter, type WindowsPrinter } from './windows-printer.js';
 
 /** The IPC channel names, from the shared preload contract. */
@@ -40,6 +43,7 @@ export interface PrintingChannels {
   printersPrintTicket: string;
   printersCheck: string;
   printersRecentJobs: string;
+  printersOpenLogs?: string;
 }
 
 let printLog: PrintLog = createPrintLog(null);
@@ -126,13 +130,26 @@ export function registerPrintingIpc(
   channels: PrintingChannels,
   dataDir: string,
 ): void {
-  printLog = createPrintLog(join(dataDir, 'logs', 'print-log.jsonl'));
-  // Two agents (started on first use): tickets never wait behind status checks.
+  const logsDir = join(dataDir, 'logs');
+  printLog = createPrintLog(join(logsDir, 'print-log.jsonl'));
+  const agentLog = createAgentLog(join(logsDir, 'print-agent.log'));
   const scriptDir = join(dataDir, 'print-agent');
+  const makeAgent = (label: string) =>
+    createSpoolerAgent({ scriptDir, label, log: (event, data) => agentLog.write(event, data) });
+  // One agent per printer (a slow printer only delays its own tickets) and
+  // one for status questions, so they never wait behind a ticket.
+  const pool = createAgentPool(makeAgent);
+  const statusAgent = makeAgent('status');
   windowsPrinter = createWindowsPrinter({
-    printAgent: createSpoolerAgent({ scriptDir }),
-    statusAgent: createSpoolerAgent({ scriptDir }),
+    agentFor: (printer) => pool.forPrinter(printer),
+    statusAgent,
   });
+  if (process.platform === 'win32') {
+    // Start PowerShell now, not when the first order comes in.
+    agentLog.write('app-start', { dataDir });
+    statusAgent.warm().catch(() => undefined);
+    pool.prewarm(3);
+  }
 
   ipcMain.handle(channels.appPrint, (event: IpcMainInvokeEvent, options?: PrintOptions) =>
     printScreen(event.sender, options),
@@ -145,4 +162,11 @@ export function registerPrintingIpc(
     manager.check(Array.isArray(targets) ? targets.slice(0, 20) : []),
   );
   ipcMain.handle(channels.printersRecentJobs, () => printLog.recent());
+  if (channels.printersOpenLogs) {
+    ipcMain.handle(channels.printersOpenLogs, async () => {
+      await agentLog.flush();
+      const error = await shell.openPath(logsDir);
+      return error ? { ok: false, error } : { ok: true, path: logsDir };
+    });
+  }
 }

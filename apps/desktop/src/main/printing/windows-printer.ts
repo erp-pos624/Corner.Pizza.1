@@ -1,8 +1,8 @@
 /**
  * Windows printers (USB, or any Windows printer port): the ticket's ESC/POS
- * bytes go to the spooler as RAW data through the print agent, then the job
- * is watched in the Windows queue until it has left it (printed) or Windows
- * reports why it is stuck (offline, out of paper, paused, error).
+ * bytes go to the spooler as RAW data through the printer's own print agent,
+ * then the job is watched in the Windows queue until it has left it (printed)
+ * or Windows reports why it is stuck (offline, out of paper, paused, error).
  */
 import type { PrinterCheckResult } from '@posshope/shared';
 import { PrintError } from './manager.js';
@@ -10,7 +10,9 @@ import {
   describeJob,
   describePrinter,
   describeWin32,
+  printsDirectly,
   SpoolerError,
+  SpoolerTimeout,
   type SpoolerAgent,
   type SpoolerJob,
 } from './spooler-agent.js';
@@ -19,8 +21,8 @@ const JOB_PRINTED = 0x80;
 const JOB_COMPLETE = 0x1000;
 
 export interface WindowsPrinterOptions {
-  /** Agent that sends tickets. */
-  printAgent: SpoolerAgent;
+  /** The agent that sends this printer's tickets (one per printer). */
+  agentFor: (printer: string) => SpoolerAgent;
   /** Separate agent for queue and status questions, so they never delay a ticket. */
   statusAgent: SpoolerAgent;
   /** How long a job is followed in the queue. */
@@ -29,6 +31,9 @@ export interface WindowsPrinterOptions {
 }
 
 function toPrintError(error: unknown, printer: string): PrintError {
+  if (error instanceof SpoolerTimeout) {
+    return new PrintError('PRINT_FAILED', `"${printer}": ${error.message}. Nothing was printed.`);
+  }
   if (error instanceof SpoolerError) {
     if (error.win32 === 1801) {
       return new PrintError(
@@ -69,8 +74,14 @@ export function createWindowsPrinter(options: WindowsPrinterOptions) {
     ): Promise<string | null> {
       let jobId: number;
       try {
-        jobId = await options.printAgent.print(printer, document, data);
+        jobId = await options.agentFor(printer).print(printer, document, data);
       } catch (error) {
+        // Windows already has the job and the printer is taking the data
+        // slowly (or Windows prints to it directly and it is not taking it):
+        // the ticket is not lost, it prints when the printer takes it.
+        if (error instanceof SpoolerTimeout && error.jobId !== null) {
+          return `"${printer}": the printer is taking the ticket slowly (Windows job ${error.jobId}, ${Math.round(error.elapsedMs / 1000)} s so far). It prints when the printer takes it; check that it is switched on and connected.`;
+        }
         throw toPrintError(error, printer);
       }
       const deadline = Date.now() + watchMs;
@@ -120,8 +131,14 @@ export function createWindowsPrinter(options: WindowsPrinterOptions) {
         const stuck = state.jobs
           .map((job) => ({ job, reason: describeJob(job) }))
           .filter((entry) => entry.reason !== null);
+        const direct = printsDirectly(state);
         const details = [
           `Port: ${state.portName ?? 'unknown'} · Driver: ${state.driverName ?? 'unknown'}`,
+          ...(direct
+            ? [
+                'Windows sends tickets straight to this printer without spooling them ("Print directly to the printer"). A slow or switched-off printer then holds each ticket; "Spool print documents" in the printer\'s Windows properties avoids that.',
+              ]
+            : []),
           state.jobs.length === 0
             ? 'Windows print queue: empty.'
             : `Windows print queue: ${state.jobs.length} job(s) waiting.`,

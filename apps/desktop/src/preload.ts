@@ -60,6 +60,12 @@ const bridge: PosshopeBridge = {
       ipcRenderer.invoke(IPC.printersCheck, targets) as Promise<PrinterCheckResult[]>,
     recentJobs: (): Promise<PrintLogEntry[]> =>
       ipcRenderer.invoke(IPC.printersRecentJobs) as Promise<PrintLogEntry[]>,
+    openLogs: (): Promise<{ ok: boolean; path?: string; error?: string }> =>
+      ipcRenderer.invoke(IPC.printersOpenLogs) as Promise<{
+        ok: boolean;
+        path?: string;
+        error?: string;
+      }>,
   },
   outbox: {
     takeNumber: (): Promise<number | null> => ipcRenderer.invoke(IPC.outboxTakeNumber),

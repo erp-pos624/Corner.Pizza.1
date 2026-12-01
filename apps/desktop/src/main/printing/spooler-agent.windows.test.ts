@@ -7,11 +7,18 @@
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { encodeTicket, packBits } from './escpos';
-import { SpoolerError, createSpoolerAgent, describePrinter } from './spooler-agent';
+import {
+  SpoolerError,
+  createAgentPool,
+  createSpoolerAgent,
+  describePrinter,
+  printsDirectly,
+} from './spooler-agent';
 import { createWindowsPrinter } from './windows-printer';
 
 const PRINTER = process.env.CORNER_TEST_PRINTER ?? '';
@@ -51,8 +58,10 @@ it.runIf(process.platform === 'win32' && Boolean(process.env.CI))(
 
 describe.runIf(enabled)('Windows print agent on a real spooler', () => {
   const scriptDir = join(tmpdir(), 'corner-print-agent-test');
-  const printAgent = createSpoolerAgent({ scriptDir });
-  const statusAgent = createSpoolerAgent({ scriptDir });
+  const log = (event: string, data: Record<string, unknown>) =>
+    console.log(`[agent] ${event} ${JSON.stringify(data)}`);
+  const printAgent = createSpoolerAgent({ scriptDir, label: 'print', log });
+  const statusAgent = createSpoolerAgent({ scriptDir, label: 'status', log });
   afterAll(() => {
     printAgent.stop();
     statusAgent.stop();
@@ -79,7 +88,7 @@ describe.runIf(enabled)('Windows print agent on a real spooler', () => {
       expect(error).toBeInstanceOf(SpoolerError);
       expect((error as SpoolerError).win32).toBe(1801);
 
-      const printer = createWindowsPrinter({ printAgent, statusAgent });
+      const printer = createWindowsPrinter({ agentFor: () => printAgent, statusAgent });
       await expect(
         printer.send('No Such Printer 123', 'x', Buffer.from([0x1b]), new AbortController().signal),
       ).rejects.toMatchObject({
@@ -98,7 +107,12 @@ describe.runIf(enabled)('Windows print agent on a real spooler', () => {
     expect(state.driverName).toBe('Generic / Text Only');
     expect(state.portName?.toLowerCase()).toBe(OUTPUT.toLowerCase());
     expect(state.jobs).toEqual([]);
-    const check = await createWindowsPrinter({ printAgent, statusAgent }).check(PRINTER);
+    expect(state.spoolerStatus).toBe(0);
+    expect(typeof state.attributes).toBe('number');
+    expect(state.printProcessor).toBeTruthy();
+    const check = await createWindowsPrinter({ agentFor: () => printAgent, statusAgent }).check(
+      PRINTER,
+    );
     expect(check.state).toBe('ready');
     expect(check.details[0]).toContain('Generic / Text Only');
     expect(check.details).toContain('Windows print queue: empty.');
@@ -114,7 +128,7 @@ describe.runIf(enabled)('Windows print agent on a real spooler', () => {
       );
       try {
         const printer = createWindowsPrinter({
-          printAgent,
+          agentFor: () => printAgent,
           statusAgent,
           watchMs: 3_000,
           pollMs: 250,
@@ -151,3 +165,136 @@ describe.runIf(enabled)('Windows print agent on a real spooler', () => {
     },
   );
 });
+
+/**
+ * The failure the client hit with 0.2.4 (one shared agent): an order for
+ * three printers while one of them is switched off and Windows prints to it
+ * directly (no spooling). WritePrinter then waits for that printer, and
+ * every ticket queued behind it in the same agent failed with "did not answer
+ * in time". With one agent per printer the other two print at once.
+ */
+describe.runIf(process.platform === 'win32' && Boolean(process.env.CI))(
+  'three printers, one switched off and printed to directly',
+  () => {
+    const scriptDir = join(tmpdir(), 'corner-print-agent-pool-test');
+    const events: string[] = [];
+    const log = (event: string, data: Record<string, unknown>) => {
+      const line = `[agent] ${event} ${JSON.stringify(data)}`;
+      events.push(line);
+      console.log(line);
+    };
+    const make = (label: string) => createSpoolerAgent({ scriptDir, label, log });
+    const pool = createAgentPool(make);
+    const statusAgent = make('status');
+    const received: Record<string, Buffer[]> = { 'Pool Pizza': [], 'Pool Cashier': [] };
+    const servers: Server[] = [];
+    afterAll(() => {
+      pool.stopAll();
+      statusAgent.stop();
+      servers.forEach((server) => server.close());
+    });
+
+    it(
+      'the other printers print at once; the switched-off one is reported',
+      { timeout: 180_000 },
+      async () => {
+        // Pizza and Cashier: printers that take data; Kitchen: nothing listening (switched off).
+        for (const [name, port] of [
+          ['Pool Pizza', 9402],
+          ['Pool Cashier', 9403],
+        ] as const) {
+          const server = createServer((socket) => {
+            const chunks: Buffer[] = [];
+            socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+            socket.on('end', () => received[name]!.push(Buffer.concat(chunks)));
+            socket.on('error', () => undefined);
+          });
+          await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', () => resolve()));
+          servers.push(server);
+        }
+        powershell(`
+        $ErrorActionPreference = 'Stop'
+        foreach ($p in @(@('Pool Kitchen', 9401), @('Pool Pizza', 9402), @('Pool Cashier', 9403))) {
+          $port = "127.0.0.1_$($p[1])"
+          if (-not (Get-PrinterPort -Name $port -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $port -PrinterHostAddress '127.0.0.1' -PortNumber $p[1] }
+          if (-not (Get-Printer -Name $p[0] -ErrorAction SilentlyContinue)) { Add-Printer -Name $p[0] -DriverName 'Generic / Text Only' -PortName $port }
+        }
+        rundll32 printui.dll,PrintUIEntry /Xs /n "Pool Kitchen" attributes +direct
+        Start-Sleep -Seconds 2
+      `);
+
+        // As at app start: agents warm before the first order.
+        const warmStart = Date.now();
+        pool.prewarm(3);
+        await statusAgent.warm();
+        await Promise.all(
+          ['Pool Kitchen', 'Pool Pizza', 'Pool Cashier'].map((name) =>
+            pool.forPrinter(name).warm(),
+          ),
+        );
+        console.log(`agents ready ${Date.now() - warmStart} ms after start`);
+
+        const kitchenState = await statusAgent.printer('Pool Kitchen');
+        expect(printsDirectly(kitchenState)).toBe(true);
+        const check = await createWindowsPrinter({
+          agentFor: (name) => pool.forPrinter(name),
+          statusAgent,
+        }).check('Pool Kitchen');
+        expect(check.details.some((line) => line.includes('Print directly to the printer'))).toBe(
+          true,
+        );
+
+        const printer = createWindowsPrinter({
+          agentFor: (name) => pool.forPrinter(name),
+          statusAgent,
+        });
+        const data = sampleTicket();
+        const started = Date.now();
+        const outcome = async (name: string) => {
+          try {
+            const warning = await printer.send(
+              name,
+              'Corner POS ticket',
+              data,
+              new AbortController().signal,
+            );
+            return { name, ok: true, warning, ms: Date.now() - started };
+          } catch (error) {
+            return {
+              name,
+              ok: false,
+              warning: error instanceof Error ? error.message : String(error),
+              ms: Date.now() - started,
+            };
+          }
+        };
+        // Kitchen first, as in the client's order: in 0.2.4 everything queued behind it.
+        const results = await Promise.all(
+          ['Pool Kitchen', 'Pool Pizza', 'Pool Cashier'].map(outcome),
+        );
+        console.log('RESULTS', JSON.stringify(results, null, 1));
+        const byName = Object.fromEntries(results.map((result) => [result.name, result]));
+        for (const name of ['Pool Pizza', 'Pool Cashier']) {
+          expect(byName[name]!.ok).toBe(true);
+          expect(byName[name]!.warning).toBeNull();
+          expect(byName[name]!.ms).toBeLessThan(15_000);
+          expect(await waitFor(() => received[name]!.length === 1, 20_000)).toBe(true);
+          expect(received[name]![0]!.equals(data)).toBe(true);
+        }
+        // The switched-off printer: a clear warning (Windows has the job) or error, never a silent hang.
+        const kitchen = byName['Pool Kitchen']!;
+        expect(kitchen.ms).toBeLessThan(40_000);
+        expect(kitchen.warning).toMatch(/Pool Kitchen/u);
+        console.log(
+          `Kitchen: ${kitchen.ok ? 'warning' : 'error'} after ${kitchen.ms} ms: ${kitchen.warning}`,
+        );
+        expect(
+          events.some((line) => line.includes('[agent] request') && line.includes('Pool Kitchen')),
+        ).toBe(true);
+        powershell(
+          `Get-PrintJob -PrinterName 'Pool Kitchen' -ErrorAction SilentlyContinue | Remove-PrintJob -ErrorAction SilentlyContinue`,
+        );
+      },
+    );
+  },
+);

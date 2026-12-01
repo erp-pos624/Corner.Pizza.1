@@ -18,7 +18,7 @@
  */
 import { app, nativeImage } from 'electron';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -181,6 +181,7 @@ void app.whenReady().then(async () => {
   };
 
   // The desktop app's own print IPC handlers.
+  const dataDir = mkdtempSync(join(tmpdir(), 'corner-e2e-'));
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   const fakeIpc = { handle: (channel: string, handler: never) => handlers.set(channel, handler) };
   registerPrintingIpc(
@@ -192,7 +193,7 @@ void app.whenReady().then(async () => {
       printersCheck: 'printers:check',
       printersRecentJobs: 'printers:recent-jobs',
     },
-    mkdtempSync(join(tmpdir(), 'corner-e2e-')),
+    dataDir,
   );
   const print = (job: TicketPrintJob) =>
     handlers.get('printers:print-ticket')!({}, job) as Promise<PrintResult>;
@@ -376,6 +377,53 @@ void app.whenReady().then(async () => {
     }
     await collectors.get('Kitchen')!.start();
 
+    // ----------------- switched off while Windows prints to it directly
+    // The 0.2.4 failure: every ticket of the order failed with "The Windows
+    // print agent did not answer in time". Now the other printers print at once.
+    powershell(`rundll32 printui.dll,PrintUIEntry /Xs /n "Kitchen" attributes +direct`);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    await collectors.get('Kitchen')!.stop();
+    {
+      const started = Date.now();
+      const timed = await Promise.all(
+        dineIn.map(async (entry) => {
+          const result = await print(entry.job);
+          return { printer: entry.printer, result, ms: Date.now() - started };
+        }),
+      );
+      const byPrinter = Object.fromEntries(timed.map((entry) => [entry.printer, entry]));
+      const checks = await checkPrinters(['Kitchen']);
+      failureReport.directOff = { results: byPrinter, check: checks[0] };
+      for (const name of ['Cashier', 'Pizza Line']) {
+        const entry = byPrinter[name]!;
+        check(
+          entry.result.ok && !entry.result.warning && entry.ms < 15_000,
+          `switched-off Kitchen (direct printing): ${name} still prints cleanly and at once (${entry.ms} ms)`,
+        );
+      }
+      const kitchen = byPrinter.Kitchen!;
+      const words = kitchen.result.ok ? kitchen.result.warning : kitchen.result.error;
+      check(
+        kitchen.ms < 40_000 && /"Kitchen"/u.test(words ?? ''),
+        `switched-off Kitchen (direct printing): the till is told, for that printer only, after ${kitchen.ms} ms ("${words}")`,
+      );
+      check(
+        checks[0]!.details.some((line) => line.includes('Print directly to the printer')),
+        'switched-off Kitchen (direct printing): Check printers points out direct printing',
+      );
+      await waitFor(
+        () =>
+          collectors.get('Cashier')!.jobs.length >= 1 &&
+          collectors.get('Pizza Line')!.jobs.length >= 1,
+        20_000,
+      );
+      collectors.get('Cashier')!.take();
+      collectors.get('Pizza Line')!.take();
+      powershell(`Get-PrintJob -PrinterName 'Kitchen' | Remove-PrintJob`);
+      powershell(`rundll32 printui.dll,PrintUIEntry /Xs /n "Kitchen" attributes -direct`);
+    }
+    await collectors.get('Kitchen')!.start();
+
     // -------------------------------------------------------------- missing
     powershell(`Remove-Printer -Name 'Pizza Line'`);
     {
@@ -433,6 +481,10 @@ void app.whenReady().then(async () => {
     console.log(String(error));
   }
 
+  // The app's own logs (print log and print agent log) go with the report.
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  if (existsSync(join(dataDir, 'logs')))
+    cpSync(join(dataDir, 'logs'), join(OUT, 'logs'), { recursive: true });
   report.failedChecks = failures;
   writeFileSync(join(OUT, 'report.json'), JSON.stringify(report, null, 1));
   console.log(

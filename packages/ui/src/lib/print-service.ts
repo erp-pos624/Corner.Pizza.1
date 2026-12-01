@@ -702,6 +702,25 @@ export async function localPrinterDetails(): Promise<LocalPrinterInfo[]> {
   }
 }
 
+/**
+ * Opens the folder with this computer's print logs (print-log.jsonl and
+ * print-agent.log, every step of the Windows print agents). False when the
+ * app is too old or this is the browser.
+ */
+export function canOpenPrintLogs(): boolean {
+  return Boolean(printingBridge()?.openLogs);
+}
+
+export async function openPrintLogs(): Promise<{ ok: boolean; error?: string }> {
+  const bridge = printingBridge();
+  if (!bridge?.openLogs) return { ok: false };
+  try {
+    return await bridge.openLogs();
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /** Recent print jobs on this computer, newest first (empty in the browser). */
 export async function recentPrintJobs(): Promise<PrintLogEntry[]> {
   const bridge = printingBridge();
