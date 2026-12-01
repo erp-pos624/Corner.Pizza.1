@@ -160,6 +160,7 @@ function savePng(decoded: Decoded, file: string): void {
 const powershell = (command: string): string =>
   execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
     encoding: 'utf8',
+    timeout: 60_000,
   });
 
 async function waitFor(check: () => boolean, ms = 30_000): Promise<boolean> {
@@ -379,37 +380,47 @@ void app.whenReady().then(async () => {
 
     // ----------------- switched off while Windows prints to it directly
     // The 0.2.4 failure: every ticket of the order failed with "The Windows
-    // print agent did not answer in time". Now the other printers print at once.
-    powershell(`rundll32 printui.dll,PrintUIEntry /Xs /n "Kitchen" attributes +direct`);
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
-    await collectors.get('Kitchen')!.stop();
+    // print agent did not answer in time". "Kitchen Direct" (set up by the
+    // workflow) is printed to directly and nothing listens on its port.
     {
+      const order = dineIn.map((entry) =>
+        entry.printer === 'Kitchen'
+          ? {
+              ...entry,
+              printer: 'Kitchen Direct',
+              job: {
+                ...entry.job,
+                target: { kind: 'windows' as const, deviceName: 'Kitchen Direct' },
+              },
+            }
+          : entry,
+      );
       const started = Date.now();
       const timed = await Promise.all(
-        dineIn.map(async (entry) => {
+        order.map(async (entry) => {
           const result = await print(entry.job);
           return { printer: entry.printer, result, ms: Date.now() - started };
         }),
       );
       const byPrinter = Object.fromEntries(timed.map((entry) => [entry.printer, entry]));
-      const checks = await checkPrinters(['Kitchen']);
+      const checks = await checkPrinters(['Kitchen Direct']);
       failureReport.directOff = { results: byPrinter, check: checks[0] };
       for (const name of ['Cashier', 'Pizza Line']) {
         const entry = byPrinter[name]!;
         check(
           entry.result.ok && !entry.result.warning && entry.ms < 15_000,
-          `switched-off Kitchen (direct printing): ${name} still prints cleanly and at once (${entry.ms} ms)`,
+          `switched-off printer printed to directly: ${name} still prints cleanly and at once (${entry.ms} ms)`,
         );
       }
-      const kitchen = byPrinter.Kitchen!;
+      const kitchen = byPrinter['Kitchen Direct']!;
       const words = kitchen.result.ok ? kitchen.result.warning : kitchen.result.error;
       check(
-        kitchen.ms < 40_000 && /"Kitchen"/u.test(words ?? ''),
-        `switched-off Kitchen (direct printing): the till is told, for that printer only, after ${kitchen.ms} ms ("${words}")`,
+        kitchen.ms < 40_000 && /"Kitchen Direct"/u.test(words ?? ''),
+        `switched-off printer printed to directly: the till is told, for that printer only, after ${kitchen.ms} ms ("${words}")`,
       );
       check(
         checks[0]!.details.some((line) => line.includes('Print directly to the printer')),
-        'switched-off Kitchen (direct printing): Check printers points out direct printing',
+        'switched-off printer printed to directly: Check printers points out direct printing',
       );
       await waitFor(
         () =>
@@ -419,10 +430,7 @@ void app.whenReady().then(async () => {
       );
       collectors.get('Cashier')!.take();
       collectors.get('Pizza Line')!.take();
-      powershell(`Get-PrintJob -PrinterName 'Kitchen' | Remove-PrintJob`);
-      powershell(`rundll32 printui.dll,PrintUIEntry /Xs /n "Kitchen" attributes -direct`);
     }
-    await collectors.get('Kitchen')!.start();
 
     // -------------------------------------------------------------- missing
     powershell(`Remove-Printer -Name 'Pizza Line'`);

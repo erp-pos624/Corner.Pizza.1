@@ -109,7 +109,12 @@ jobs:
             Add-PrinterPort -Name $port -PrinterHostAddress '127.0.0.1' -PortNumber $printers[$name]
             Add-Printer -Name $name -DriverName 'Generic / Text Only' -PortName $port
           }
-          Get-Printer | Where-Object { $printers.ContainsKey($_.Name) } | Format-Table Name, DriverName, PortName, PrinterStatus
+          # A fourth printer, printed to directly (no spooling), that is switched off: nothing listens on its port.
+          Add-PrinterPort -Name '127.0.0.1_9104' -PrinterHostAddress '127.0.0.1' -PortNumber 9104
+          Add-Printer -Name 'Kitchen Direct' -DriverName 'Generic / Text Only' -PortName '127.0.0.1_9104'
+          rundll32 printui.dll,PrintUIEntry /Xs /n "Kitchen Direct" attributes +direct
+          Start-Sleep -Seconds 3
+          Get-CimInstance Win32_Printer | Where-Object { $printers.ContainsKey($_.Name) -or $_.Name -eq 'Kitchen Direct' } | Format-Table Name, PortName, Direct, PrinterStatus
 
       - name: Tickets of real order flows (live Printers & receipts setup)
         working-directory: packages/ui
