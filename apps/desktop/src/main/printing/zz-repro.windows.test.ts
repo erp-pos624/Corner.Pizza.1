@@ -43,27 +43,22 @@ describe.runIf(process.platform === 'win32' && process.env.CI)('repro: shared ag
   const servers: Server[] = [];
   afterAll(() => servers.forEach((server) => server.close()));
 
-  it('shows what the till sees', { timeout: 300_000 }, async () => {
-    servers.push(await collector('Kitchen', 9301, 2000));
-    servers.push(await collector('Pizza Line', 9302, null));
-    servers.push(await collector('Cashier', 9303, null));
-    console.log(ps(`Get-CimInstance Win32_Printer | Where-Object { $_.Name -in 'Kitchen','Pizza Line','Cashier' } | Format-Table Name, PortName, Direct, Queued -AutoSize | Out-String`));
-
-    const scriptDir = join(tmpdir(), 'repro-agent');
+  const scriptDir = join(tmpdir(), 'repro-agent');
+  const ticket = (rows: number) => {
+    const header = Buffer.from([0x1b, 0x40, 0x1d, 0x76, 0x30, 0x00, 72, 0, rows & 0xff, rows >> 8]);
+    return Buffer.concat([header, Buffer.alloc(72 * rows, 0x55), Buffer.from([0x1d, 0x56, 0x42, 0x00])]);
+  };
+  async function order(label: string, kitchenData: Buffer) {
     const printer = createWindowsPrinter({
       printAgent: createSpoolerAgent({ scriptDir }),
       statusAgent: createSpoolerAgent({ scriptDir }),
     });
-    // Warm up the agents (as after the first order).
-    await printer.check('Cashier');
-    const ticket = (rows: number) => {
-      const header = Buffer.from([0x1b, 0x40, 0x1d, 0x76, 0x30, 0x00, 72, 0, rows & 0xff, rows >> 8]);
-      return Buffer.concat([header, Buffer.alloc(72 * rows, 0x55), Buffer.from([0x1d, 0x56, 0x42, 0x00])]);
-    };
+    await printer.check('Cashier'); // agents warm, as after the first order
+    for (const key of Object.keys(received)) delete received[key];
     const started = Date.now();
     const results = await Promise.all(
       [
-        ['Kitchen', ticket(1200)],
+        ['Kitchen', kitchenData],
         ['Pizza Line', ticket(400)],
         ['Cashier', ticket(1200)],
       ].map(async ([name, data]) => {
@@ -75,10 +70,24 @@ describe.runIf(process.platform === 'win32' && process.env.CI)('repro: shared ag
         }
       }),
     );
-    console.log(['RESULTS', ...results].join('\n'));
-    await new Promise((resolve) => setTimeout(resolve, 60_000));
-    console.log('RECEIVED (ms since start of test)', JSON.stringify(received, null, 1));
+    console.log([`RESULTS ${label}`, ...results].join('\n'));
+    await new Promise((resolve) => setTimeout(resolve, 45_000));
+    console.log(`RECEIVED ${label} (ms since order)`, JSON.stringify(Object.fromEntries(Object.entries(received).map(([k, v]) => [k, { bytes: v.bytes, firstAt: v.firstAt - (started - t0), lastAt: v.lastAt - (started - t0) }]))));
     console.log(ps(`Get-PrintJob -PrinterName 'Kitchen' -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String`));
-    expect(results).toHaveLength(3);
+    ps(`Get-PrintJob -PrinterName 'Kitchen' -ErrorAction SilentlyContinue | Remove-PrintJob -ErrorAction SilentlyContinue`);
+  }
+
+  it('A: Kitchen prints directly to a printer that takes data slowly', { timeout: 300_000 }, async () => {
+    servers.push(await collector('Kitchen', 9301, 2000));
+    servers.push(await collector('Pizza Line', 9302, null));
+    servers.push(await collector('Cashier', 9303, null));
+    await order('A (slow direct Kitchen)', ticket(120_000)); // ~8.6 MB: more than the network buffers
+    expect(true).toBe(true);
+  });
+
+  it('B: Kitchen prints directly and is switched off', { timeout: 300_000 }, async () => {
+    await new Promise((resolve) => servers[0]!.close(() => resolve(undefined)));
+    await order('B (Kitchen off, direct)', ticket(1200));
+    expect(true).toBe(true);
   });
 });
