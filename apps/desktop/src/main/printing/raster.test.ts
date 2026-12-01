@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cropToInk, pageHeightMicrons, rasterPlan, toMonochrome } from './raster';
+import { cropToInk, rasterPlan, toMonochrome, takeEndMarker } from './raster';
 
 /** A white BGRA bitmap with the given rows painted in `shade`. */
 function bitmap(width: number, height: number, inkRows: number[], shade = 0): Buffer {
@@ -62,10 +62,28 @@ describe('cropToInk', () => {
   });
 });
 
-describe('pageHeightMicrons', () => {
-  it('sizes the page to the bitmap at the printable width', () => {
-    // 576 x 1152 dots at 72mm wide is 144mm tall.
-    expect(pageHeightMicrons(576, 1152, 72)).toBe(144_500);
-    expect(pageHeightMicrons(576, 10, 72)).toBe(10_000);
+describe('takeEndMarker', () => {
+  const white = (width: number, height: number) => Buffer.alloc(width * height * 4, 255);
+  const paint = (bgra: Buffer, width: number, x: number, y: number, [b, g, r]: number[]) => {
+    const i = (y * width + x) * 4;
+    bgra[i] = b!;
+    bgra[i + 1] = g!;
+    bgra[i + 2] = r!;
+  };
+
+  it('finds the green square in the bottom left corner and paints it white', () => {
+    const bgra = white(20, 20);
+    for (let y = 12; y < 20; y += 1)
+      for (let x = 0; x < 8; x += 1) paint(bgra, 20, x, y, [0, 255, 0]);
+    paint(bgra, 20, 5, 15, [40, 200, 60]); // anti-aliased edge
+    expect(takeEndMarker(bgra, 20, 20, 8)).toBe(true);
+    expect(bgra.every((value) => value === 255)).toBe(true);
+  });
+
+  it('reports a frame whose bottom was not painted yet', () => {
+    const bgra = white(20, 20);
+    paint(bgra, 20, 1, 2, [0, 255, 0]); // green, but far from the bottom
+    paint(bgra, 20, 1, 18, [0, 0, 0]); // black ink is not the marker
+    expect(takeEndMarker(bgra, 20, 20, 8)).toBe(false);
   });
 });

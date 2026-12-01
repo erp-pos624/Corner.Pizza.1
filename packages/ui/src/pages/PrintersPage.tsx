@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Pencil, PlayCircle, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
+import { Activity, Loader2, Pencil, PlayCircle, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import {
   FONT_SCALES,
@@ -32,11 +32,13 @@ import { api } from '../lib/api';
 import { orderChannelLabel } from '../lib/format';
 import {
   canPrintSilently,
+  checkStations,
   listLocalPrinters,
   localPrinterDetails,
   previewHtml,
   recentPrintJobs,
   testPrint,
+  type StationCheck,
 } from '../lib/print-service';
 
 interface FormState {
@@ -118,6 +120,8 @@ export function PrintersPage(): ReactElement {
   const [testingAll, setTestingAll] = useState(false);
   const [removing, setRemoving] = useState<PrinterDto | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
+  const [checks, setChecks] = useState<{ at: Date; byId: Map<string, StationCheck> } | null>(null);
+  const [checking, setChecking] = useState(false);
 
   const printersQuery = useQuery({ queryKey: ['printers'], queryFn: () => api.printers.list() });
   // Windows printers on this computer and what Windows reports about them.
@@ -170,6 +174,21 @@ export function PrintersPage(): ReactElement {
     }
   };
 
+  // Live state of every station from this computer: Windows queue or LAN
+  // printer, with the exact reason when something is wrong. Prints nothing.
+  const runCheck = async (list: PrinterDto[]): Promise<void> => {
+    setChecking(true);
+    try {
+      const results = await checkStations(list);
+      setChecks({ at: new Date(), byId: new Map(results.map((result) => [result.printer.id, result])) });
+      void localQuery.refetch();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('printers.check.failed'));
+    } finally {
+      setChecking(false);
+    }
+  };
+
   if (printersQuery.isError) {
     return (
       <ErrorState
@@ -192,6 +211,12 @@ export function PrintersPage(): ReactElement {
             <CardDescription>{t('printers.description')}</CardDescription>
           </div>
           <div className="flex flex-wrap gap-2">
+            {printers.length > 0 && canPrintSilently() ? (
+              <Button size="sm" variant="outline" disabled={checking} onClick={() => void runCheck(printers)}>
+                {checking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5" />}
+                {checking ? t('printers.checkRunning') : t('printers.checkAll')}
+              </Button>
+            ) : null}
             {printers.length > 0 ? (
               <Button size="sm" variant="outline" onClick={() => setTestingAll(true)}>
                 <PlayCircle className="h-3.5 w-3.5" />
@@ -241,6 +266,9 @@ export function PrintersPage(): ReactElement {
                     <LocalStatus
                       info={localByName.get((printer.deviceName ?? '').trim().toLowerCase()) ?? null}
                     />
+                  ) : null}
+                  {checks?.byId.get(printer.id) ? (
+                    <CheckResult check={checks.byId.get(printer.id)!} at={checks.at} />
                   ) : null}
                   <p className="mt-2 text-xs">
                     <span className="font-medium">{t(`printers.roles.${printer.role}` as TranslationKey)}</span>
@@ -326,6 +354,40 @@ function LocalStatus({ info }: { info: LocalPrinterInfo | null }): ReactElement 
     );
   }
   return <p className="mt-2 text-xs text-success">{t('printers.here.ready')}</p>;
+}
+
+const CHECK_TONE: Record<StationCheck['state'], 'green' | 'amber' | 'red' | 'neutral'> = {
+  ready: 'green',
+  warning: 'amber',
+  error: 'red',
+  'not-configured': 'red',
+  unsupported: 'neutral',
+};
+
+/** The result of "Check printers" for one station: state, reason, details. */
+function CheckResult({ check, at }: { check: StationCheck; at: Date }): ReactElement {
+  const { t } = useI18n();
+  return (
+    <div className="mt-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusBadge
+          tone={CHECK_TONE[check.state]}
+          label={t(`printers.check.states.${check.state}` as TranslationKey)}
+        />
+        <span className="font-medium">{check.summary}</span>
+        <span className="ms-auto text-muted-foreground">
+          {t('printers.check.checkedAt', { time: at.toLocaleTimeString() })}
+        </span>
+      </div>
+      {check.details.length > 0 ? (
+        <ul className="mt-1.5 list-disc space-y-0.5 ps-4 text-muted-foreground">
+          {check.details.map((detail) => (
+            <li key={detail}>{detail}</li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
 }
 
 /** The last print jobs this computer sent, to trace a missed ticket. */

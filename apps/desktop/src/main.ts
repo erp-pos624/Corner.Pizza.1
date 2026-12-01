@@ -318,7 +318,7 @@ function registerIpcHandlers(): void {
   });
 
   // All printing: station tickets, the print dialog and diagnostics.
-  registerPrintingIpc(ipcMain, IPC, join(app.getPath('userData'), 'logs', 'print-log.jsonl'));
+  registerPrintingIpc(ipcMain, IPC, app.getPath('userData'));
 }
 
 void app.whenReady().then(async () => {

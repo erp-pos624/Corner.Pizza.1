@@ -5,7 +5,6 @@ import type {
   ApiResponse,
   AppInfo,
   ChangePasswordPayload,
-  HtmlPrintJob,
   LocalPrinterInfo,
   LoginPayload,
   OutboxEnqueueInput,
@@ -15,9 +14,11 @@ import type {
   PrintLogEntry,
   PrintOptions,
   PrintResult,
-  RawPrintJob,
+  PrinterCheckResult,
+  PrinterTarget,
   ServerHealth,
   SessionState,
+  TicketPrintJob,
 } from './shared/ipc.js';
 
 /**
@@ -53,10 +54,10 @@ const bridge: PosshopeBridge = {
     ipcRenderer.invoke(IPC.appPrint, options) as Promise<PrintResult>,
   printing: {
     listPrinters: (): Promise<LocalPrinterInfo[]> => ipcRenderer.invoke(IPC.printersList),
-    printHtml: (job: HtmlPrintJob): Promise<PrintResult> =>
-      ipcRenderer.invoke(IPC.printersPrintHtml, job) as Promise<PrintResult>,
-    printRaw: (job: RawPrintJob): Promise<PrintResult> =>
-      ipcRenderer.invoke(IPC.printersPrintRaw, job) as Promise<PrintResult>,
+    printTicket: (job: TicketPrintJob): Promise<PrintResult> =>
+      ipcRenderer.invoke(IPC.printersPrintTicket, job) as Promise<PrintResult>,
+    checkPrinters: (targets: PrinterTarget[]): Promise<PrinterCheckResult[]> =>
+      ipcRenderer.invoke(IPC.printersCheck, targets) as Promise<PrinterCheckResult[]>,
     recentJobs: (): Promise<PrintLogEntry[]> =>
       ipcRenderer.invoke(IPC.printersRecentJobs) as Promise<PrintLogEntry[]>,
   },

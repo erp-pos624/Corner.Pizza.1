@@ -1,0 +1,78 @@
+name: Printing (Windows)
+
+# Tests the desktop app's raw ESC/POS printing against a real Windows print
+# spooler. A test printer ("Generic / Text Only" driver on a local port that
+# writes to a file) receives real tickets, so the test can compare the bytes
+# that reach the port with the bytes the app sent, and check how a missing or
+# paused printer is reported.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'apps/desktop/src/main/printing/**'
+      - 'apps/desktop/scripts/render-check/**'
+      - 'packages/shared/src/client.ts'
+      - '.github/workflows/printing-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  spooler:
+    runs-on: windows-latest
+    env:
+      CORNER_TEST_PRINTER: Corner Raw Test
+      CORNER_TEST_PRINTER_OUTPUT: C:\corner-print\ticket.prn
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.7.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @posshope/shared build
+
+      - name: Create the test printer
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Service Spooler
+          New-Item -ItemType Directory -Force -Path (Split-Path $env:CORNER_TEST_PRINTER_OUTPUT) | Out-Null
+          Add-PrinterDriver -Name 'Generic / Text Only'
+          Add-PrinterPort -Name $env:CORNER_TEST_PRINTER_OUTPUT
+          Add-Printer -Name $env:CORNER_TEST_PRINTER -DriverName 'Generic / Text Only' -PortName $env:CORNER_TEST_PRINTER_OUTPUT
+          Get-Printer -Name $env:CORNER_TEST_PRINTER | Format-List Name, DriverName, PortName, PrinterStatus
+
+      - name: Raw printing on the real spooler
+        working-directory: apps/desktop
+        run: pnpm exec vitest run src/main/printing/spooler-agent.windows.test.ts --reporter verbose
+
+      - name: Render three real tickets at once, 25 rounds (none cut short)
+        working-directory: apps/desktop
+        run: |
+          pnpm exec esbuild scripts/render-check/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=out/render-check/main.js
+          echo '{"name":"render-check","main":"main.js"}' > out/render-check/package.json
+          pnpm exec electron out/render-check
+
+      - name: Keep the rendered tickets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-tickets-windows
+          path: apps/desktop/out/render-check/*.png
+          if-no-files-found: ignore
+
+      - name: Desktop unit tests on Windows
+        run: pnpm --filter @posshope/desktop test
+
+      - name: Print queue after the tests
+        if: always()
+        shell: powershell
+        run: Get-PrintJob -PrinterName $env:CORNER_TEST_PRINTER -ErrorAction SilentlyContinue | Format-Table -AutoSize

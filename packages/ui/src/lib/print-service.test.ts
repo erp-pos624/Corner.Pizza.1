@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  defaultTemplateFor,
-  type HtmlPrintJob,
-  type PrinterDto,
-  type RawPrintJob,
-} from '@posshope/shared';
+import { defaultTemplateFor, type PrinterDto, type TicketPrintJob } from '@posshope/shared';
 import { setBridge } from './bridge';
-import { dispatchJobs, resetPrintCaches, sampleOrder, unroutedKitchenLines } from './print-service';
-import type { PrintableOrder } from './receipt';
+import {
+  blocksFor,
+  checkStations,
+  dispatchJobs,
+  resetPrintCaches,
+  sampleOrder,
+  unroutedKitchenLines,
+} from './print-service';
+import { receiptToHtml, type PrintableOrder } from './receipt';
 
 /**
  * The client's three stations as saved in the dashboard: a customer receipt
@@ -95,8 +97,21 @@ function order(): PrintableOrder {
   };
 }
 
-let htmlJobs: HtmlPrintJob[];
-let rawJobs: RawPrintJob[];
+type WindowsJob = TicketPrintJob & { deviceName: string };
+type NetworkJob = TicketPrintJob & { host: string; port: number };
+let htmlJobs: WindowsJob[];
+let rawJobs: NetworkJob[];
+
+/** Splits the desktop bridge's single printTicket call by printer kind. */
+function byTarget(
+  windows: (job: WindowsJob) => unknown,
+  network: (job: NetworkJob) => unknown = async () => ({ ok: true as const }),
+) {
+  return async (job: TicketPrintJob) =>
+    job.target.kind === 'windows'
+      ? windows({ ...job, deviceName: job.target.deviceName })
+      : network({ ...job, host: job.target.host, port: job.target.port });
+}
 
 function installBridge(options: { installed?: string[] } = {}): void {
   htmlJobs = [];
@@ -112,30 +127,34 @@ function installBridge(options: { installed?: string[] } = {}): void {
       ),
       // Like the desktop print manager: the Windows printer must be installed
       // here (letter case ignored), otherwise the job comes back NOT_INSTALLED.
-      printHtml: vi.fn(async (job: HtmlPrintJob) => {
-        const installed = (options.installed ?? ['XP-80C Cashier', 'XP-80C Pizza']).map((name) =>
-          name.toLowerCase(),
-        );
-        if (!installed.includes(job.deviceName.trim().toLowerCase())) {
-          return {
-            ok: false as const,
-            code: 'NOT_INSTALLED' as const,
-            cancelled: false,
-            error: `Printer "${job.deviceName}" is not installed on this computer`,
-          };
-        }
-        htmlJobs.push(job);
-        return { ok: true as const };
-      }),
-      printRaw: vi.fn(async (job: RawPrintJob) => {
-        rawJobs.push(job);
-        return { ok: true as const };
-      }),
+      printTicket: vi.fn(
+        byTarget(
+          (job) => {
+            const installed = (options.installed ?? ['XP-80C Cashier', 'XP-80C Pizza']).map(
+              (name) => name.toLowerCase(),
+            );
+            if (!installed.includes(job.deviceName.trim().toLowerCase())) {
+              return {
+                ok: false as const,
+                code: 'NOT_INSTALLED' as const,
+                cancelled: false,
+                error: `Printer "${job.deviceName}" is not installed on this computer`,
+              };
+            }
+            htmlJobs.push(job);
+            return { ok: true as const };
+          },
+          (job) => {
+            rawJobs.push(job);
+            return { ok: true as const };
+          },
+        ),
+      ),
     },
   } as never);
 }
 
-const rawText = (job: RawPrintJob): string => atob(job.dataBase64);
+const rawText = (job: NetworkJob): string => job.html;
 
 beforeEach(() => {
   resetPrintCaches();
@@ -185,6 +204,52 @@ describe('station dispatch for a new order', () => {
     expect(rawJobs[0]!.host).toBe('192.168.1.50');
   });
 
+  it('sends each station exactly the HTML of its saved template, paper width and font size', async () => {
+    const wide = { ...pizzaLine, paperWidth: 58 as const, copies: 2 };
+    await dispatchJobs({
+      jobs: [
+        { job: 'KITCHEN', order: order() },
+        { job: 'CUSTOMER_RECEIPT', order: order() },
+      ],
+      printers: [cashier, wide, kitchen],
+      settings: null,
+      dedupeKey: 'order-template',
+    });
+    const expected = (printer: PrinterDto, kind: 'CUSTOMER' | 'KITCHEN') =>
+      receiptToHtml(
+        blocksFor(printer, kind, order(), null),
+        printer.paperWidth,
+        printer.template.fontScale,
+      );
+    const cashierJob = htmlJobs.find((job) => job.deviceName === 'XP-80C Cashier')!;
+    const pizzaJob = htmlJobs.find((job) => job.deviceName === 'XP-80C Pizza')!;
+    expect(cashierJob.html).toBe(expected(cashier, 'CUSTOMER'));
+    expect(cashierJob).toMatchObject({ paperWidthMm: 80, copies: cashier.copies });
+    expect(pizzaJob.html).toBe(expected(wide, 'KITCHEN'));
+    expect(pizzaJob).toMatchObject({ paperWidthMm: 58, copies: 2 });
+    expect(rawJobs[0]!.html).toBe(expected(kitchen, 'KITCHEN'));
+  });
+
+  it('skips a station with no matching items, and one with no categories at all', async () => {
+    const pizzaOnly = {
+      ...order(),
+      lines: order().lines.filter((line) => line.categoryId === 'cat-pizza'),
+    };
+    const empty = { ...kitchen, id: 'empty', name: 'empty', host: '192.168.1.60', categoryIds: [] };
+    const results = await dispatchJobs({
+      jobs: [
+        { job: 'KITCHEN', order: pizzaOnly },
+        { job: 'CUSTOMER_RECEIPT', order: pizzaOnly },
+      ],
+      printers: [...stations, empty],
+      settings: null,
+      dedupeKey: 'order-pizza-only',
+    });
+    expect(results.get('KITCHEN')?.sent).toEqual(['pizza line']);
+    expect(results.get('CUSTOMER_RECEIPT')?.sent).toEqual(['cashier']);
+    expect(rawJobs).toHaveLength(0);
+  });
+
   it('hands the jobs to the desktop app in order: kitchen stations first, then the receipt', async () => {
     // The desktop app prints Windows jobs one after another in this order;
     // printing them simultaneously dropped every ticket but the last.
@@ -219,7 +284,7 @@ describe('station dispatch for a new order', () => {
     setBridge({
       printing: {
         listPrinters: async () => [],
-        printHtml: async () => {
+        printTicket: async () => {
           attempts += 1;
           await new Promise((resolve) => setTimeout(resolve, 10));
           return attempts === 1
@@ -231,7 +296,6 @@ describe('station dispatch for a new order', () => {
               }
             : { ok: true as const };
         },
-        printRaw: async () => ({ ok: true as const }),
       },
     } as never);
     const run = () =>
@@ -291,18 +355,20 @@ describe('station dispatch for a new order', () => {
           { name: 'XP-80C Cashier', displayName: '', isDefault: false },
           { name: 'XP-80C Pizza', displayName: '', isDefault: false },
         ],
-        printHtml: async (job: HtmlPrintJob) =>
-          job.deviceName === 'XP-80C Pizza'
-            ? {
-                ok: false as const,
-                code: 'PRINT_FAILED' as const,
-                cancelled: false,
-                error: 'Paper out',
-              }
-            : { ok: true as const },
-        printRaw: async () => {
-          throw new Error('socket closed');
-        },
+        printTicket: byTarget(
+          (job) =>
+            job.deviceName === 'XP-80C Pizza'
+              ? {
+                  ok: false as const,
+                  code: 'PRINT_FAILED' as const,
+                  cancelled: false,
+                  error: 'Paper out',
+                }
+              : { ok: true as const },
+          async () => {
+            throw new Error('socket closed');
+          },
+        ),
       },
     } as never);
     const results = await dispatchJobs({
@@ -378,11 +444,10 @@ describe("the client's three Windows stations", () => {
     setBridge({
       printing: {
         listPrinters: async () => [{ name: 'Pizza Line', displayName: '', isDefault: false }],
-        printHtml: async () => ({
+        printTicket: async () => ({
           ok: true as const,
           warning: '"Pizza Line" is offline. The ticket is waiting in the Windows print queue.',
         }),
-        printRaw: async () => ({ ok: true as const }),
       },
     } as never);
     const results = await dispatchJobs({
@@ -431,5 +496,36 @@ describe('unroutedKitchenLines', () => {
     const all: PrinterDto = { ...pizzaLine, id: 'all', role: 'KITCHEN_ALL', categoryIds: [] };
     expect(unroutedKitchenLines([...stations, all], order())).toEqual([]);
     expect(unroutedKitchenLines([cashier], order())).toEqual([]);
+  });
+});
+
+describe('checkStations', () => {
+  it('asks the desktop app about every configured printer, by name or address', async () => {
+    const checkPrinters = vi.fn(async (targets: unknown[]) =>
+      targets.map((target, index) => ({
+        target: JSON.stringify(target),
+        state: index === 0 ? ('ready' as const) : ('error' as const),
+        summary: index === 0 ? 'Ready' : 'Offline',
+        details: ['Port: USB001'],
+      })),
+    );
+    setBridge({ printing: { checkPrinters } } as never);
+    const unnamed: PrinterDto = { ...cashier, id: 'bar', name: 'bar', deviceName: '  ' };
+    const results = await checkStations([cashier, unnamed, kitchen]);
+    expect(checkPrinters).toHaveBeenCalledWith([
+      { kind: 'windows', deviceName: 'XP-80C Cashier' },
+      { kind: 'network', host: '192.168.1.50', port: 9100 },
+    ]);
+    expect(results.map((result) => [result.printer.id, result.state, result.summary])).toEqual([
+      ['cashier', 'ready', 'Ready'],
+      ['bar', 'not-configured', 'No Windows printer name is set'],
+      ['kitchen', 'error', 'Offline'],
+    ]);
+  });
+
+  it('says the check needs the desktop app in a browser', async () => {
+    setBridge(null);
+    const [result] = await checkStations([cashier]);
+    expect(result?.state).toBe('unsupported');
   });
 });

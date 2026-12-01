@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { defaultTemplateFor, type PrinterDto } from '@posshope/shared';
 import {
   buildReceipt,
-  columnsFor,
-  receiptToEscPos,
   receiptToHtml,
   type PrintableOrder,
   type ReceiptBlock,
@@ -197,27 +195,9 @@ describe('renderers', () => {
     expect(Math.min(...sizes)).toBeGreaterThanOrEqual(13.5);
   });
 
-  it('prints "Tel:" for the phone icon on ESC/POS printers', () => {
-    const text = new TextDecoder().decode(receiptToEscPos(blocks, 80));
-    expect(text).toContain('Tel: 01557075252');
-    expect(text).not.toContain('☎');
-  });
-
   it('renders a QR code as inline SVG', () => {
     const html = receiptToHtml([{ kind: 'qr', data: 'https://eatcornerpizza.com' }], 80, 'NORMAL');
     expect(html).toContain('<svg');
-  });
-
-  it('produces ESC/POS starting with init and ending with a cut', () => {
-    const bytes = receiptToEscPos(blocks, 80);
-    expect(Array.from(bytes.slice(0, 2))).toEqual([0x1b, 0x40]);
-    expect(Array.from(bytes.slice(-4))).toEqual([0x1d, 0x56, 0x42, 0x00]);
-    // No blank line feeds before the cut: they would end up as empty paper
-    // at the top of the next receipt.
-    // The cut follows the final "align left" command directly.
-    expect(Array.from(bytes.slice(-7, -4))).toEqual([0x1b, 0x61, 0x00]);
-    expect(Array.from(bytes).every((byte) => byte < 0x80 || byte === 0x00)).toBe(true);
-    expect(columnsFor(58)).toBe(32);
   });
 });
 

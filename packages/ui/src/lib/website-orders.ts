@@ -8,10 +8,11 @@
  *
  * An order is printed once it is active for the kitchen: pending, confirmed
  * or preparing, and not a card order still waiting for (or having failed)
- * payment, the same rule as the kitchen board. What was printed today is
- * remembered on this computer, so after a restart the till prints the orders
- * that arrived while it was closed, without printing older ones again. On the
- * very first start it only remembers the orders already there.
+ * payment, the same rule as the kitchen board. What was printed is
+ * remembered on this computer, so after a restart (the same day or the next
+ * morning) the till prints the orders that arrived while it was closed,
+ * without printing any order twice. On the very first start it only
+ * remembers the orders already there.
  */
 import type { OrderDto } from '@posshope/shared';
 
@@ -34,9 +35,12 @@ export interface WebsiteOrderState {
 }
 
 /**
- * The orders to print now, oldest first, and the state to keep. Without state
- * for today (first start, or a new day) the orders already there are only
- * remembered; on a new day nothing from yesterday is printed.
+ * The orders to print now, oldest first, and the state to keep. Without any
+ * state (the very first start) the orders already there are only remembered.
+ * The server lists today's orders only (since midnight, Cairo time), so on a
+ * new day every unprinted active order is today's and prints, including one
+ * that came in just after midnight or before the till was opened. The ids
+ * printed recently are kept across the day change, so nothing prints twice.
  */
 export function selectWebsiteOrders(
   orders: readonly OrderDto[],
@@ -44,16 +48,19 @@ export function selectWebsiteOrders(
   today: string,
 ): { toPrint: OrderDto[]; next: WebsiteOrderState } {
   const printable = orders.filter(isPrintableWebsiteOrder);
-  if (!state || state.day !== today) {
+  if (!state) {
     return { toPrint: [], next: { day: today, handled: printable.map((order) => order.id) } };
   }
   const handled = new Set(state.handled);
   const toPrint = printable
     .filter((order) => !handled.has(order.id))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  // A new day keeps only the last ids of the previous one, for the orders
+  // around midnight; today's list keeps growing until tomorrow.
+  const kept = state.day === today ? state.handled : state.handled.slice(-100);
   return {
     toPrint,
-    next: { day: today, handled: [...state.handled, ...toPrint.map((order) => order.id)] },
+    next: { day: today, handled: [...kept, ...toPrint.map((order) => order.id)] },
   };
 }
 

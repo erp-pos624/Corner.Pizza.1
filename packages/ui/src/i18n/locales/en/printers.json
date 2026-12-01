@@ -97,6 +97,20 @@
     "waited": "waited {seconds}s"
   },
   "testAll": "Test service (all printers)",
+  "checkAll": "Check printers",
+  "checkRunning": "Checking printers…",
+  "check": {
+    "title": "Printer check",
+    "states": {
+      "ready": "Ready",
+      "warning": "Needs attention",
+      "error": "Problem",
+      "not-configured": "Not set up",
+      "unsupported": "Desktop app only"
+    },
+    "checkedAt": "Checked {time}",
+    "failed": "The printer check could not run"
+  },
   "serviceTest": {
     "title": "Test service — all printers",
     "descriptionDesktop": "Sends a test order to every printer together, exactly like a real order: your saved printers, categories and ticket layouts. Tickets are marked TEST — do not prepare.",
@@ -133,7 +147,7 @@
     "printAllDialog": "Print all {count} tickets (one dialog each)",
     "status": {
       "printed": "Printed",
-      "warning": "Printed — check printer",
+      "warning": "Waiting — check printer",
       "not-needed": "Not needed",
       "skipped": "Not on this computer",
       "failed": "Failed",

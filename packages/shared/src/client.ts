@@ -105,7 +105,7 @@ export interface SessionState {
 /**
  * Printing the screen the user is looking at through the system print dialog
  * (invoices, kitchen tickets on the KDS). Station tickets never use this:
- * they go through `PrintingBridge.printHtml` / `printRaw`.
+ * they go through `PrintingBridge.printTicket`.
  */
 export interface PrintOptions {
   /** Print CSS backgrounds/graphics. Desktop-only; browsers follow user settings. */
@@ -169,34 +169,48 @@ export interface LocalPrinterInfo {
   problem?: string | null;
 }
 
-/** A station ticket for a Windows printer, printed silently. */
-export interface HtmlPrintJob {
+/** Where a station ticket goes. */
+export type PrinterTarget =
+  /** A printer installed in Windows (USB or a Windows printer port), printed RAW. */
+  | { kind: 'windows'; deviceName: string }
+  /** A network printer on the restaurant LAN, ESC/POS on port 9100. */
+  | { kind: 'network'; host: string; port: number };
+
+/**
+ * A station ticket. The desktop app renders the document to a 1-bit image at
+ * the printer's 203 dpi and sends it as ESC/POS raster commands, straight to
+ * the printer (raw), so no printer driver renders or rescales it.
+ */
+export interface TicketPrintJob {
+  target: PrinterTarget;
   /** Self-contained HTML document (inline styles, data: images only). */
   html: string;
-  /** Windows printer name as saved in the dashboard (letter case is ignored). */
-  deviceName: string;
   /** Roll width in millimetres (58 or 80). */
   paperWidthMm: number;
   copies?: number;
 }
 
-/** A station ticket for a network (ESC/POS, port 9100) printer. */
-export interface RawPrintJob {
-  /** Printer on the restaurant LAN (private IPv4 address or hostname). */
-  host: string;
-  port: number;
-  /** ESC/POS bytes, base64 encoded. */
-  dataBase64: string;
-  copies?: number;
+/** What a printer check found, for the dashboard's "Check printers". */
+export interface PrinterCheckResult {
+  /** Windows printer name or host:port, as checked. */
+  target: string;
+  state: 'ready' | 'warning' | 'error';
+  /** One line: "Ready", "Offline", "Not installed on this computer"... */
+  summary: string;
+  /** Exact findings: port, driver, queued jobs and their state, error codes. */
+  details: string[];
 }
 
 /** Desktop-only printer access; absent in the browser build. */
 export interface PrintingBridge {
+  /** Printers installed on this computer (Windows spooler). */
   listPrinters(): Promise<LocalPrinterInfo[]>;
-  printHtml(job: HtmlPrintJob): Promise<PrintResult>;
-  printRaw(job: RawPrintJob): Promise<PrintResult>;
-  /** Recent print jobs on this computer, newest first (desktop 0.2.1+). */
-  recentJobs?(): Promise<PrintLogEntry[]>;
+  /** Prints a station ticket raw (ESC/POS) on a Windows or network printer. */
+  printTicket(job: TicketPrintJob): Promise<PrintResult>;
+  /** Checks each printer: installed/reachable, state, queued or stuck jobs. */
+  checkPrinters(targets: PrinterTarget[]): Promise<PrinterCheckResult[]>;
+  /** Recent print jobs on this computer, newest first. */
+  recentJobs(): Promise<PrintLogEntry[]>;
 }
 
 /** A cash order the till took offline, waiting to be sent to the server. */
