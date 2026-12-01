@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Loader2, Pencil, PlayCircle, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
+import { Activity, FolderOpen, Loader2, Pencil, PlayCircle, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import {
   FONT_SCALES,
@@ -36,6 +36,8 @@ import {
   listLocalPrinters,
   localPrinterDetails,
   previewHtml,
+  canOpenPrintLogs,
+  openPrintLogs,
   recentPrintJobs,
   testPrint,
   type StationCheck,
@@ -406,10 +408,26 @@ function RecentJobsCard(): ReactElement {
           <CardTitle>{t('printers.log.title')}</CardTitle>
           <CardDescription>{t('printers.log.description')}</CardDescription>
         </div>
-        <Button size="sm" variant="outline" onClick={() => void jobsQuery.refetch()}>
-          <RefreshCw className="h-3.5 w-3.5" />
-          {t('printers.log.refresh')}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {canOpenPrintLogs() ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                void openPrintLogs().then((result) => {
+                  if (!result.ok) toast.error(result.error ?? t('printers.log.openFailed'));
+                })
+              }
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              {t('printers.log.open')}
+            </Button>
+          ) : null}
+          <Button size="sm" variant="outline" onClick={() => void jobsQuery.refetch()}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            {t('printers.log.refresh')}
+          </Button>
+        </div>
       </CardHeader>
       <CardContent>
         {jobs.length === 0 ? (

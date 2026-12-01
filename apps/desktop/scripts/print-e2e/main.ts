@@ -18,7 +18,7 @@
  */
 import { app, nativeImage } from 'electron';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -160,6 +160,7 @@ function savePng(decoded: Decoded, file: string): void {
 const powershell = (command: string): string =>
   execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
     encoding: 'utf8',
+    timeout: 60_000,
   });
 
 async function waitFor(check: () => boolean, ms = 30_000): Promise<boolean> {
@@ -181,6 +182,7 @@ void app.whenReady().then(async () => {
   };
 
   // The desktop app's own print IPC handlers.
+  const dataDir = mkdtempSync(join(tmpdir(), 'corner-e2e-'));
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   const fakeIpc = { handle: (channel: string, handler: never) => handlers.set(channel, handler) };
   registerPrintingIpc(
@@ -192,7 +194,7 @@ void app.whenReady().then(async () => {
       printersCheck: 'printers:check',
       printersRecentJobs: 'printers:recent-jobs',
     },
-    mkdtempSync(join(tmpdir(), 'corner-e2e-')),
+    dataDir,
   );
   const print = (job: TicketPrintJob) =>
     handlers.get('printers:print-ticket')!({}, job) as Promise<PrintResult>;
@@ -376,6 +378,60 @@ void app.whenReady().then(async () => {
     }
     await collectors.get('Kitchen')!.start();
 
+    // ----------------- switched off while Windows prints to it directly
+    // The 0.2.4 failure: every ticket of the order failed with "The Windows
+    // print agent did not answer in time". "Kitchen Direct" (set up by the
+    // workflow) is printed to directly and nothing listens on its port.
+    {
+      const order = dineIn.map((entry) =>
+        entry.printer === 'Kitchen'
+          ? {
+              ...entry,
+              printer: 'Kitchen Direct',
+              job: {
+                ...entry.job,
+                target: { kind: 'windows' as const, deviceName: 'Kitchen Direct' },
+              },
+            }
+          : entry,
+      );
+      const started = Date.now();
+      const timed = await Promise.all(
+        order.map(async (entry) => {
+          const result = await print(entry.job);
+          return { printer: entry.printer, result, ms: Date.now() - started };
+        }),
+      );
+      const byPrinter = Object.fromEntries(timed.map((entry) => [entry.printer, entry]));
+      const checks = await checkPrinters(['Kitchen Direct']);
+      failureReport.directOff = { results: byPrinter, check: checks[0] };
+      for (const name of ['Cashier', 'Pizza Line']) {
+        const entry = byPrinter[name]!;
+        check(
+          entry.result.ok && !entry.result.warning && entry.ms < 15_000,
+          `switched-off printer printed to directly: ${name} still prints cleanly and at once (${entry.ms} ms)`,
+        );
+      }
+      const kitchen = byPrinter['Kitchen Direct']!;
+      const words = kitchen.result.ok ? kitchen.result.warning : kitchen.result.error;
+      check(
+        kitchen.ms < 40_000 && /"Kitchen Direct"/u.test(words ?? ''),
+        `switched-off printer printed to directly: the till is told, for that printer only, after ${kitchen.ms} ms ("${words}")`,
+      );
+      check(
+        checks[0]!.details.some((line) => line.includes('Print directly to the printer')),
+        'switched-off printer printed to directly: Check printers points out direct printing',
+      );
+      await waitFor(
+        () =>
+          collectors.get('Cashier')!.jobs.length >= 1 &&
+          collectors.get('Pizza Line')!.jobs.length >= 1,
+        20_000,
+      );
+      collectors.get('Cashier')!.take();
+      collectors.get('Pizza Line')!.take();
+    }
+
     // -------------------------------------------------------------- missing
     powershell(`Remove-Printer -Name 'Pizza Line'`);
     {
@@ -433,6 +489,10 @@ void app.whenReady().then(async () => {
     console.log(String(error));
   }
 
+  // The app's own logs (print log and print agent log) go with the report.
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  if (existsSync(join(dataDir, 'logs')))
+    cpSync(join(dataDir, 'logs'), join(OUT, 'logs'), { recursive: true });
   report.failedChecks = failures;
   writeFileSync(join(OUT, 'report.json'), JSON.stringify(report, null, 1));
   console.log(

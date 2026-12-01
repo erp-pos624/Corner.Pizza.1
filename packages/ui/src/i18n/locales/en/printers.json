@@ -94,7 +94,9 @@
     "failed": "Failed",
     "warning": "Waiting",
     "refresh": "Refresh",
-    "waited": "waited {seconds}s"
+    "waited": "waited {seconds}s",
+    "open": "Open print logs",
+    "openFailed": "Could not open the print logs folder"
   },
   "testAll": "Test service (all printers)",
   "checkAll": "Check printers",

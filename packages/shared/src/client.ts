@@ -211,6 +211,8 @@ export interface PrintingBridge {
   checkPrinters(targets: PrinterTarget[]): Promise<PrinterCheckResult[]>;
   /** Recent print jobs on this computer, newest first. */
   recentJobs(): Promise<PrintLogEntry[]>;
+  /** Opens the folder with the print logs (print-log.jsonl, print-agent.log). Older apps lack it. */
+  openLogs?(): Promise<{ ok: boolean; path?: string; error?: string }>;
 }
 
 /** A cash order the till took offline, waiting to be sent to the server. */

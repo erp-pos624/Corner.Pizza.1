@@ -31,6 +31,8 @@ export const IPC = {
   printersCheck: 'printers:check',
   /** Renderer -> main: recent print jobs on this computer (diagnostics). */
   printersRecentJobs: 'printers:recent-jobs',
+  /** Renderer -> main: opens the folder with the print logs. */
+  printersOpenLogs: 'printers:open-logs',
   /** Offline order queue (see main/outbox.ts). */
   outboxTakeNumber: 'outbox:take-number',
   outboxEnqueue: 'outbox:enqueue',
