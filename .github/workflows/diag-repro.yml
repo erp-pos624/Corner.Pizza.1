@@ -1,0 +1,37 @@
+name: Diagnose print agent (repro)
+on:
+  push:
+    branches: [diag/agent-repro]
+permissions:
+  contents: read
+jobs:
+  repro:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @posshope/shared build
+      - name: Three printers; Kitchen prints directly (no spooling) to a slow port
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-PrinterDriver -Name 'Generic / Text Only'
+          $printers = @{ 'Kitchen' = 9301; 'Pizza Line' = 9302; 'Cashier' = 9303 }
+          foreach ($name in $printers.Keys) {
+            $port = "127.0.0.1_$($printers[$name])"
+            Add-PrinterPort -Name $port -PrinterHostAddress '127.0.0.1' -PortNumber $printers[$name]
+            Add-Printer -Name $name -DriverName 'Generic / Text Only' -PortName $port
+          }
+          rundll32 printui.dll,PrintUIEntry /Xs /n "Kitchen" attributes +direct
+          Start-Sleep -Seconds 3
+          Get-CimInstance Win32_Printer | Where-Object { $printers.ContainsKey($_.Name) } | Format-Table Name, PortName, Direct, Queued
+      - name: Repro
+        working-directory: apps/desktop
+        run: pnpm exec vitest run src/main/printing/zz-repro.windows.test.ts --reporter verbose
