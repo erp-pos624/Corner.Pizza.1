@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - 'apps/desktop/src/main/printing/**'
+      - 'apps/desktop/scripts/render-check/**'
       - 'packages/shared/src/client.ts'
       - '.github/workflows/printing-windows.yml'
 
@@ -52,6 +53,21 @@ jobs:
       - name: Raw printing on the real spooler
         working-directory: apps/desktop
         run: pnpm exec vitest run src/main/printing/spooler-agent.windows.test.ts --reporter verbose
+
+      - name: Render three real tickets at once, 25 rounds (none cut short)
+        working-directory: apps/desktop
+        run: |
+          pnpm exec esbuild scripts/render-check/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=out/render-check/main.js
+          echo '{"name":"render-check","main":"main.js"}' > out/render-check/package.json
+          pnpm exec electron out/render-check
+
+      - name: Keep the rendered tickets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-tickets-windows
+          path: apps/desktop/out/render-check/*.png
+          if-no-files-found: ignore
 
       - name: Desktop unit tests on Windows
         run: pnpm --filter @posshope/desktop test

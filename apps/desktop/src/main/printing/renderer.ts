@@ -7,7 +7,14 @@
  */
 import { BrowserWindow, type NativeImage } from 'electron';
 import { PrintError } from './manager.js';
-import { cropToInk, rasterPlan, toMonochrome, type MonoResult } from './raster.js';
+import {
+  END_MARKER_CSS_PX,
+  cropToInk,
+  rasterPlan,
+  takeEndMarker,
+  toMonochrome,
+  type MonoResult,
+} from './raster.js';
 
 export type TicketBitmap = Pick<MonoResult, 'pixels' | 'width' | 'height'>;
 
@@ -111,23 +118,45 @@ export async function renderTicket(
     const info = await loadTicket(window, html);
     // No scrollbar may eat into the ticket's width.
     await window.webContents.insertCSS('html, body { overflow: hidden !important; }');
-    const height = Math.min(Math.ceil(info.height * plan.zoom) + 2, 16_000);
+    // A small green square in the bottom left corner, inside the ticket's
+    // blank bottom padding: a captured frame is complete only when it shows.
+    await window.webContents.executeJavaScript(
+      `(() => {
+        const mark = document.createElement('div');
+        mark.style.cssText = 'position:absolute;left:0;width:${END_MARKER_CSS_PX}px;height:${END_MARKER_CSS_PX}px;background:#00ff00;margin:0;padding:0';
+        mark.style.top = (${info.height} - ${END_MARKER_CSS_PX}) + 'px';
+        document.body.appendChild(mark);
+      })()`,
+      true,
+    );
+    const height = Math.min(Math.ceil(info.height * plan.zoom), 16_000);
     window.setContentSize(plan.dots, height);
-    // The ticket was laid out before the resize; a capture that still comes
-    // back blank was taken before the new frame was painted, so wait for the
-    // next frames (rendering three tickets at once makes this more likely).
-    // A ticket that is still blank after that is refused, never printed.
-    let cropped: ReturnType<typeof cropToInk> = null;
-    for (let attempt = 0; attempt < 3 && !cropped; attempt += 1) {
+    // After the resize Chromium first hands over full-size frames in which
+    // only the old 400-pixel-high area is painted; the rest follows a few
+    // frames later (later still when three tickets render at once). Only a
+    // frame showing the end marker is used. A ticket that never paints
+    // completely, or comes out blank, is refused, never printed short.
+    const markerDots = END_MARKER_CSS_PX * plan.zoom;
+    const deadline = Date.now() + 6_000;
+    while (Date.now() < deadline && !signal.aborted) {
       let frame = await nextFrame(window, plan.dots, height);
       if (frame.getSize().width !== plan.dots)
         frame = frame.resize({ width: plan.dots, quality: 'best' });
       const { width, height: frameHeight } = frame.getSize();
-      cropped = cropToInk(toMonochrome(frame.toBitmap(), width, frameHeight));
+      const bgra = frame.toBitmap();
+      if (!takeEndMarker(bgra, width, frameHeight, markerDots)) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        continue;
+      }
+      const cropped = cropToInk(toMonochrome(bgra, width, frameHeight));
+      if (!cropped)
+        throw new PrintError('EMPTY_TICKET', 'The ticket rendered blank, so nothing was printed');
+      return cropped;
     }
-    if (!cropped)
-      throw new PrintError('EMPTY_TICKET', 'The ticket rendered blank, so nothing was printed');
-    return cropped;
+    throw new PrintError(
+      'PRINT_FAILED',
+      'The ticket did not finish rendering, so nothing was printed',
+    );
   } finally {
     if (!window.isDestroyed()) window.destroy();
   }

@@ -36,6 +36,44 @@ export interface MonoResult {
 }
 
 /**
+ * Size, in CSS pixels, of the green square the renderer puts in the bottom
+ * left corner of every ticket (inside its blank bottom padding).
+ */
+export const END_MARKER_CSS_PX = 4;
+
+const isMarkerGreen = (bgra: Buffer, i: number): boolean =>
+  (bgra[i + 1] ?? 0) > 180 && (bgra[i] ?? 255) < 110 && (bgra[i + 2] ?? 255) < 110;
+
+/**
+ * Finds the green end marker in the bottom left corner of a captured frame
+ * and paints it white, in place. A frame without it was captured before the
+ * whole ticket was painted (Chromium can hand over a full-size frame whose
+ * lower part is still blank), and must never be printed: it would cut the
+ * ticket short. Returns whether the marker was found.
+ */
+export function takeEndMarker(
+  bgra: Buffer,
+  width: number,
+  height: number,
+  sizeDots: number,
+): boolean {
+  const box = Math.ceil(sizeDots) + 3;
+  let found = false;
+  for (let y = Math.max(height - box, 0); y < height; y += 1) {
+    for (let x = 0; x < Math.min(box, width); x += 1) {
+      const i = (y * width + x) * 4;
+      if (isMarkerGreen(bgra, i)) {
+        found = true;
+        bgra[i] = 255;
+        bgra[i + 1] = 255;
+        bgra[i + 2] = 255;
+      }
+    }
+  }
+  return found;
+}
+
+/**
  * Reduces a BGRA bitmap to pure black and white. Anything darker than
  * `threshold` (0-255 luminance) becomes black, so anti-aliased grey edges
  * print as solid dots instead of being dithered into faint, fuzzy text.

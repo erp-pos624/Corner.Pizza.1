@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultTemplateFor, type PrinterDto, type TicketPrintJob } from '@posshope/shared';
 import { setBridge } from './bridge';
 import {
+  blocksFor,
   checkStations,
   dispatchJobs,
   resetPrintCaches,
   sampleOrder,
   unroutedKitchenLines,
 } from './print-service';
-import type { PrintableOrder } from './receipt';
+import { receiptToHtml, type PrintableOrder } from './receipt';
 
 /**
  * The client's three stations as saved in the dashboard: a customer receipt
@@ -201,6 +202,52 @@ describe('station dispatch for a new order', () => {
     expect(kitchenText).toContain('French Fries');
     expect(kitchenText).not.toContain('Pepperoni');
     expect(rawJobs[0]!.host).toBe('192.168.1.50');
+  });
+
+  it('sends each station exactly the HTML of its saved template, paper width and font size', async () => {
+    const wide = { ...pizzaLine, paperWidth: 58 as const, copies: 2 };
+    await dispatchJobs({
+      jobs: [
+        { job: 'KITCHEN', order: order() },
+        { job: 'CUSTOMER_RECEIPT', order: order() },
+      ],
+      printers: [cashier, wide, kitchen],
+      settings: null,
+      dedupeKey: 'order-template',
+    });
+    const expected = (printer: PrinterDto, kind: 'CUSTOMER' | 'KITCHEN') =>
+      receiptToHtml(
+        blocksFor(printer, kind, order(), null),
+        printer.paperWidth,
+        printer.template.fontScale,
+      );
+    const cashierJob = htmlJobs.find((job) => job.deviceName === 'XP-80C Cashier')!;
+    const pizzaJob = htmlJobs.find((job) => job.deviceName === 'XP-80C Pizza')!;
+    expect(cashierJob.html).toBe(expected(cashier, 'CUSTOMER'));
+    expect(cashierJob).toMatchObject({ paperWidthMm: 80, copies: cashier.copies });
+    expect(pizzaJob.html).toBe(expected(wide, 'KITCHEN'));
+    expect(pizzaJob).toMatchObject({ paperWidthMm: 58, copies: 2 });
+    expect(rawJobs[0]!.html).toBe(expected(kitchen, 'KITCHEN'));
+  });
+
+  it('skips a station with no matching items, and one with no categories at all', async () => {
+    const pizzaOnly = {
+      ...order(),
+      lines: order().lines.filter((line) => line.categoryId === 'cat-pizza'),
+    };
+    const empty = { ...kitchen, id: 'empty', name: 'empty', host: '192.168.1.60', categoryIds: [] };
+    const results = await dispatchJobs({
+      jobs: [
+        { job: 'KITCHEN', order: pizzaOnly },
+        { job: 'CUSTOMER_RECEIPT', order: pizzaOnly },
+      ],
+      printers: [...stations, empty],
+      settings: null,
+      dedupeKey: 'order-pizza-only',
+    });
+    expect(results.get('KITCHEN')?.sent).toEqual(['pizza line']);
+    expect(results.get('CUSTOMER_RECEIPT')?.sent).toEqual(['cashier']);
+    expect(rawJobs).toHaveLength(0);
   });
 
   it('hands the jobs to the desktop app in order: kitchen stations first, then the receipt', async () => {
